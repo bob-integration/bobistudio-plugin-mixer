@@ -1,7 +1,11 @@
 {
-  "version": "0.23.69",
-  "date": "2026-11-12",
+  "version": "0.23.70",
+  "date": "2026-11-22",
   "changes": {
+    "Boucle PGM en temps réel (0.23.70)": [
+      "Le fil PGM et ses fils de calcul passent en priorité temps réel (SCHED_FIFO 5), au-dessus de la preview, du serveur HTTP et de l'habillage. Mesuré sur dell-1 (noyau RT, cœurs dédiés), keyer linéaire à l'antenne : temps perdu par trame p99.9 de 1,2 à 1,5 ms au lieu de 2,7 à 4,2 ms, et plus aucune attente en file d'exécution. Réglage caché rt_priority, 0 = comportement d'avant ; le conteneur est recréé au prochain déploiement (capacité SYS_NICE).",
+      "Sans effet sur le chroma, limité par le calcul (environ 21 ms par image)."
+    ],
     "Temps perdu par la boucle PGM, mesuré (0.23.69)": [
       "Question posée : le fil PGM perd-il du temps à l'interpréteur Python (GIL disputé par les fils HTTP, /events, le fil PVW ; préemption) au point de justifier une boucle native ? `own_latency_ms` ne le dit pas : c'est une moyenne murale où calcul, attentes d'entrée et attente du GIL se confondent.",
       "Désormais, par trame et sur le fil de la boucle : elapsed (mural de la composition), cpu (temps CPU du FIL), wait (attentes d'entrée mesurées : 1re tranche au bind, bandes, replis bornés), lost = elapsed − cpu − wait, runq (attente en file d'exécution, schedstat), wake (retard du réveil sur le créneau TAI), native (temps dans les noyaux C). Sections Python/numpy en temps propre : keyers chroma, découpe linear/luma, motif, dve, masques de volet (rampes), volets, blend. p50/p99/p99.9/max sur 60 s.",

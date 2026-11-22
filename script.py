@@ -1776,6 +1776,40 @@ _pvw_skips = 0         # trames PVW sorties SANS leurs keyers (les deux chemins)
 # PRIORITÉ : le fil PVW tourne à nice +PVW_NICE. Sur un conteneur à UN cœur, le parallélisme ne
 # gagne rien en débit, mais l'ordonnanceur sert le PGM d'abord et le PVW prend ce qui reste.
 PVW_NICE = 10
+# REAL-TIME PRIORITY OF THE PGM LOOP (0.23.70). Measured 2026-11-22 on mixer-6 (dell-1, RT kernel,
+# dedicated cores, linear keyer on air): at normal priority the PVW thread (already at nice
+# +PVW_NICE) and the kernel team preempted the PGM loop ~150 times a second, lost time p99.9
+# 2.7 to 4.2 ms; with the PGM thread and its kernel team in SCHED_FIFO, 1.2 to 1.5 ms and no
+# run-queue wait. A thread inherits its creator's policy: the PGM loop sets it once before its
+# first frame, so the kernel (OpenMP) team it starts later inherits it, and every helper thread
+# it starts later (PVW, wipe prefetch, pattern builds) drops back to SCHED_OTHER first. Threads
+# started before (HTTP, overlay, samplers) never had it. Needs CAP_SYS_NICE and an rtprio limit
+# (manifest `resources`); a refusal is published (`rt_priority` 0 + reason) and changes nothing else.
+RT_PRIORITY = max(0, min(20, int(CONFIG.get("rt_priority", 5) or 0)))
+_rt_state = dict(priority=0, error="")
+
+
+def _pgm_thread_rt():
+    """PGM loop thread: SCHED_FIFO at RT_PRIORITY, before its first frame."""
+    if RT_PRIORITY <= 0:
+        return
+    try:
+        os.sched_setscheduler(0, os.SCHED_FIFO, os.sched_param(RT_PRIORITY))
+        _rt_state["priority"] = RT_PRIORITY
+    except (OSError, AttributeError) as e:
+        _rt_state["error"] = str(e)
+        log("mixer: real-time priority %d refused (%s), PGM loop stays SCHED_OTHER"
+            % (RT_PRIORITY, e), "warning")
+
+
+def _helper_thread_normal():
+    """Helper thread started by the PGM loop: back to SCHED_OTHER (it inherited SCHED_FIFO)."""
+    try:
+        if os.sched_getscheduler(0) != os.SCHED_OTHER:
+            os.sched_setscheduler(0, os.SCHED_OTHER, os.sched_param(0))
+    except (OSError, AttributeError):
+        pass
+
 # MODE (clé `pvw_mode` des paramètres, hors interface, 2026-10-29) :
 #  • « thread » = ci-dessus ;
 #  • « after » = le PVW est composé par le FIL PRINCIPAL, mais APRÈS le commit final du PGM — le
@@ -2002,6 +2036,8 @@ class MetricsHandler(BaseHTTPRequestHandler):
         # metrics.note_running_version). Sans elle, un processus resté sur l'ancienne version est
         # invisible — mesuré sur la Z8 le 29/10 (#227, 0.23.41 sous une base à 0.23.42).
         payload["plugin_version"] = PLUGIN_VERSION
+        payload["rt_priority"] = _rt_state["priority"]           # cf. REAL-TIME PRIORITY
+        payload["rt_priority_error"] = _rt_state["error"]
         payload["loop_timing"] = _lt_report()      # cf. TEMPS PERDU PAR LA BOUCLE PGM
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
@@ -2208,6 +2244,7 @@ def _state_doc():
     # Temps perdu par la boucle PGM (0.23.69) — HORS du verrou d'état, que la boucle prend au latch :
     # même objet que :8080 (cf. TEMPS PERDU PAR LA BOUCLE PGM).
     s["loop_timing"] = _lt_report()
+    s["rt_priority"] = _rt_state["priority"]
     return s
 
 
@@ -4347,6 +4384,7 @@ _wipe_inflight = set()      # géométries en cours de calcul en tâche de fond 
 
 
 def _wipe_prefetch_run(geom):
+    _helper_thread_normal()
     try:
         _wipe_field(geom)
     finally:
@@ -5677,6 +5715,7 @@ def _pattern_build_composite(key):
 
 
 def _pattern_build(key):
+    _helper_thread_normal()
     if key[0] == "composite":
         got = _pattern_build_composite(key)
         with _pattern_lock:
@@ -6159,6 +6198,7 @@ def _pvw_drain(timeout=2.0):
 
 def _pvw_loop():
     global _pvw_pending, _pvw_running
+    _helper_thread_normal()
     try:
         os.setpriority(os.PRIO_PROCESS, threading.get_native_id(), PVW_NICE)
     except Exception as e:
@@ -6922,6 +6962,7 @@ last_cycle_t = start                      # début de la trame précédente (bas
 last_black = start                        # genlock : cadence du noir quand pas de réf
 empty_frame = _BLACK_B * (WIDTH * HEIGHT) + _NEUT_B * (2 * UV_W * UV_H)   # noir yuv
 
+_pgm_thread_rt()       # before the first frame: the kernel team inherits it (cf. REAL-TIME PRIORITY)
 _http_ready.set()      # module entièrement défini : les handlers HTTP peuvent servir (cf. _http_ready)
 while True:
     _vid_idle.set()
