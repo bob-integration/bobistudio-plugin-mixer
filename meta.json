@@ -1,7 +1,10 @@
 {
-  "version": "0.23.70",
-  "date": "2026-11-22",
+  "version": "0.23.71",
+  "date": "2026-11-23",
   "changes": {
+    "Priorité temps réel donnée par l'orchestrateur (0.23.71)": [
+      "Le plugin déclare le rôle de sa boucle PGM (« programme ») ; l'orchestrateur en déduit la priorité (5), accorde le droit nécessaire et affiche dans la fiche du conteneur la priorité effectivement obtenue. Le réglage caché rt_priority disparaît. Demande un orchestrateur qui porte ce mécanisme : sur un plus ancien, la boucle reste en priorité normale et le dit sur :8080."
+    ],
     "Boucle PGM en temps réel (0.23.70)": [
       "Le fil PGM et ses fils de calcul passent en priorité temps réel (SCHED_FIFO 5), au-dessus de la preview, du serveur HTTP et de l'habillage. Mesuré sur dell-1 (noyau RT, cœurs dédiés), keyer linéaire à l'antenne : temps perdu par trame p99.9 de 1,2 à 1,5 ms au lieu de 2,7 à 4,2 ms, et plus aucune attente en file d'exécution. Réglage caché rt_priority, 0 = comportement d'avant ; le conteneur est recréé au prochain déploiement (capacité SYS_NICE).",
       "Sans effet sur le chroma, limité par le calcul (environ 21 ms par image)."

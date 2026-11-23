@@ -1784,31 +1784,30 @@ PVW_NICE = 10
 # first frame, so the kernel (OpenMP) team it starts later inherits it, and every helper thread
 # it starts later (PVW, wipe prefetch, pattern builds) drops back to SCHED_OTHER first. Threads
 # started before (HTTP, overlay, samplers) never had it. Needs CAP_SYS_NICE and an rtprio limit
-# (manifest `resources`); a refusal is published (`rt_priority` 0 + reason) and changes nothing else.
-RT_PRIORITY = max(0, min(20, int(CONFIG.get("rt_priority", 5) or 0)))
-_rt_state = dict(priority=0, error="")
+# (granted by the orchestrator for the role `resources.realtime: program`, app/realtime.py, which also
+# passes the grid's number in CONFIG since 0.23.71); bobimxl applies it and keeps what was obtained.
+# A refusal is published (`rt_priority` 0 + reason) and changes nothing else.
+_HAS_RT = hasattr(bobimxl, "rt_promote")
+RT_PRIORITY = bobimxl.rt_priority(CONFIG) if _HAS_RT else 0
 
 
 def _pgm_thread_rt():
     """PGM loop thread: SCHED_FIFO at RT_PRIORITY, before its first frame."""
-    if RT_PRIORITY <= 0:
-        return
-    try:
-        os.sched_setscheduler(0, os.SCHED_FIFO, os.sched_param(RT_PRIORITY))
-        _rt_state["priority"] = RT_PRIORITY
-    except (OSError, AttributeError) as e:
-        _rt_state["error"] = str(e)
-        log("mixer: real-time priority %d refused (%s), PGM loop stays SCHED_OTHER"
-            % (RT_PRIORITY, e), "warning")
+    if _HAS_RT:
+        bobimxl.rt_promote(RT_PRIORITY)
 
 
 def _helper_thread_normal():
     """Helper thread started by the PGM loop: back to SCHED_OTHER (it inherited SCHED_FIFO)."""
-    try:
-        if os.sched_getscheduler(0) != os.SCHED_OTHER:
-            os.sched_setscheduler(0, os.SCHED_OTHER, os.sched_param(0))
-    except (OSError, AttributeError):
-        pass
+    if _HAS_RT:
+        bobimxl.rt_release()
+
+
+def _rt_published():
+    """rt_priority and rt_priority_error for :8080 and /state."""
+    if _HAS_RT:
+        return bobimxl.rt_state()
+    return dict(rt_priority=0, rt_priority_error="orchestrator too old: no bobimxl.rt_promote")
 
 # MODE (clé `pvw_mode` des paramètres, hors interface, 2026-10-29) :
 #  • « thread » = ci-dessus ;
@@ -2036,8 +2035,7 @@ class MetricsHandler(BaseHTTPRequestHandler):
         # metrics.note_running_version). Sans elle, un processus resté sur l'ancienne version est
         # invisible — mesuré sur la Z8 le 29/10 (#227, 0.23.41 sous une base à 0.23.42).
         payload["plugin_version"] = PLUGIN_VERSION
-        payload["rt_priority"] = _rt_state["priority"]           # cf. REAL-TIME PRIORITY
-        payload["rt_priority_error"] = _rt_state["error"]
+        payload.update(_rt_published())                          # cf. REAL-TIME PRIORITY
         payload["loop_timing"] = _lt_report()      # cf. TEMPS PERDU PAR LA BOUCLE PGM
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
@@ -2244,7 +2242,7 @@ def _state_doc():
     # Temps perdu par la boucle PGM (0.23.69) — HORS du verrou d'état, que la boucle prend au latch :
     # même objet que :8080 (cf. TEMPS PERDU PAR LA BOUCLE PGM).
     s["loop_timing"] = _lt_report()
-    s["rt_priority"] = _rt_state["priority"]
+    s["rt_priority"] = _rt_published()["rt_priority"]
     return s
 
 
