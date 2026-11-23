@@ -2037,6 +2037,8 @@ class MetricsHandler(BaseHTTPRequestHandler):
         payload["plugin_version"] = PLUGIN_VERSION
         payload.update(_rt_published())                          # cf. REAL-TIME PRIORITY
         payload["loop_timing"] = _lt_report()      # cf. TEMPS PERDU PAR LA BOUCLE PGM
+        if _DW is not None:
+            payload["deadline"] = _DW.report()       # cf. DEADLINE WITNESS
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.end_headers()
@@ -3999,6 +4001,11 @@ _lt_pos = [0, 0]                            # prochaine case, trames enregistré
 _lt_acc = dict((k, 0) for k in ("wait", "native", "wake") + _LT_SECTIONS)
 _lt_stack = []                              # sections ouvertes : [début ns, ns des enfants]
 _lt_over = [0, 0]                           # trames dont elapsed > période ; créneaux sautés
+# DEADLINE WITNESS (P1, 2026-11-23): the common block read by the orchestrator. A PGM frame is
+# due one period after its cycle starts (the same rule as `overruns`); a skipped grid slot is
+# missed too. Independent of `loop_timing`, which can be switched off.
+_DW = (bobimxl.DeadlineWitness(1.0 / FPS, clock=time.perf_counter_ns)
+       if hasattr(bobimxl, "DeadlineWitness") else None)
 _lt_nat = dict()                            # noyau → [appels, False, exceptions] (fil PGM)
 _lt_nat_other = dict()                      # idem, autres fils (fil PVW, outils) — approché
 _lt_cache = [0.0, None]
@@ -5158,6 +5165,8 @@ def _wait_next_slot():
         if g > _last_grid:
             if _last_grid and g > _last_grid + 1:
                 _lt_over[1] += g - _last_grid - 1      # créneaux sans trame (tour trop long)
+                if _DW is not None and g - _last_grid - 1 <= CLOCK_JUMP_SLOTS:
+                    _DW.skipped(g - _last_grid - 1)   # a forward clock jump is not thousands of misses
             _last_grid = g
             # retard du réveil sur le début du créneau (cf. TEMPS PERDU PAR LA BOUCLE PGM)
             _lt_acc["wake"] = (int(bobimxl.now_tai()) - _grid_phase) % _SLOT_NS
@@ -7128,6 +7137,7 @@ while True:
     _vid_idle.clear()                 # composition : le plan de contrôle attend (cf. _ctl_quiet)
     ts_cycle_start = time.time_ns()   # début du compositing (réf détectée + alignée) → base OWN
     _lt_t = _lt_begin() if LT_ON else None   # fenêtre elapsed/cpu/wait/lost (cf. TEMPS PERDU)
+    _dw_t0 = time.perf_counter_ns()          # start of the cycle: the frame is due one period later
     # ★ BASE TAI POUR LE TRANSIT, DISTINCTE DE CELLE DU TRAVAIL PROPRE (2026-10-23).
     # `Reader.last_write_time()` rend un instant **TAI** (epoch ST 2059) ; sa docstring donne même
     # la formule juste : `(now_tai() - last_write_time())/1e6`. Le transit la calculait pourtant
@@ -7261,6 +7271,8 @@ while True:
             _ecrire_sortie(out_pvw,   yuv_pvw,   out_index)
     ts_out = time.time_ns()
     _lt_end(_lt_t)
+    if _DW is not None:
+        _DW.done(_dw_t0 + _SLOT_NS_LT)
 
     # Latence par slot consommé : Δ ts_out - ts_in, indexé par shm_name câblé
     # + skew d'alignement (ts_in - T) et flag « en retard » (genlock : hors fenêtre d'alignement).

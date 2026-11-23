@@ -1,7 +1,10 @@
 {
-  "version": "0.23.71",
+  "version": "0.23.72",
   "date": "2026-11-23",
   "changes": {
+    "Témoin d'échéance (0.23.72)": [
+      "La boucle PGM publie le bloc commun `deadline` sur :8080 : une trame est due une période après le début de son tour, un créneau sauté compte aussi. L'orchestrateur le relève : un mélangeur Dédié n'est garanti que s'il n'a manqué aucune échéance en 24 h."
+    ],
     "Priorité temps réel donnée par l'orchestrateur (0.23.71)": [
       "Le plugin déclare le rôle de sa boucle PGM (« programme ») ; l'orchestrateur en déduit la priorité (5), accorde le droit nécessaire et affiche dans la fiche du conteneur la priorité effectivement obtenue. Le réglage caché rt_priority disparaît. Demande un orchestrateur qui porte ce mécanisme : sur un plus ancien, la boucle reste en priorité normale et le dit sur :8080."
     ],
