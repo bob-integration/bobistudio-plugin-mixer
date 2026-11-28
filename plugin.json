@@ -13,7 +13,7 @@
     "mode": "mixer",
     "desc_i18n": "settings.js.skh_desc_mixer"
   },
-  "version": "0.23.73",
+  "version": "0.23.74",
   "requires": {"core_min": "0.9.14"},
   "description": "Mélangeur N→PGM/CLEAN/PVW : N entrées (1-20), bus PGM (+ 1 à 4 keyers amont et 0 à 2 DSK aval, chacun dve/linear/luma/chroma/motif/page web), CLEAN, PVW, transitions (cut/dissolve/wipe). Piloté à chaud (page Traitements + pupitre ATEM). Mode tranche MXL opt-in (slice_mode).",
   "nav": {
@@ -107,6 +107,17 @@
       "scope": "user",
       "hidden": true,
       "help": "Ancien réglage de l'habillage, conservé pour la compatibilité : c'est l'URL de la page du DSK 1 (type page web). Elle se règle désormais dans les réglages de la couche."
+    },
+    {
+      "key": "mvk_threads",
+      "hidden": true,
+      "type": "number",
+      "label": "Fils de calcul des noyaux C",
+      "min": 0,
+      "max": 16,
+      "default": 0,
+      "scope": "system",
+      "help": "Nombre de fils OpenMP des noyaux C (keyers, transitions), le même pour le PGM et le PVW. 0 = automatique (1 aujourd'hui : le moins de temps perdu par la boucle PGM, mesuré sur dell-1 le 28/11/2026). La variable d'environnement BOBI_MVK_THREADS, si elle est posée, l'emporte. Pris en compte au redémarrage du script."
     },
     {
       "key": "web_layers_max",

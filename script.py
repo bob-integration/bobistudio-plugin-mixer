@@ -123,6 +123,53 @@ _MVK = bool(getattr(bobimxl, "mvk_available", lambda: False)())
 # (loop_timing.kernels, colonne False), jamais silencieux.
 _MVK_KEY = _MVK and bool(getattr(bobimxl, "mvk_has_key", lambda: False)())
 
+# OPENMP TEAM SIZE OF THE KERNELS (0.23.74). Measured 2026-11-28 on dell-1 (mixer 0.23.73, bench
+# vmid 1426, cpuset 1,3,5, SCHED_FIFO 5, 1080p50): the PGM loop's remaining lost time follows the
+# team size — lost p99.9 0.2-0.9 ms with 1 thread against ~1.2 ms with 3 (the loop waits at the
+# OpenMP barrier for its workers to wake). One thread still holds the 20 ms period: chroma+linear
+# DSK 11.9 ms, 2 chroma 13.5 ms, linear DSK 4.4 ms (3 threads: 6.7 / 7.1 ms). Default = 1.
+# Priority: env BOBI_MVK_THREADS (>= 1, explicit override, also read by bobimxl at load) >
+# hidden param `mvk_threads` (>= 1) > auto (0 or absent). Restart-level: read once at start.
+# ONE count for both teams. libbobi_mvk (ABI <= 8) keeps a process-wide g_threads that every kernel
+# passes as num_threads(...) — the clause beats omp_set_num_threads, so a per-thread call cannot
+# give the PVW team a different size. A distinct PVW count needs a per-thread count in the C ABI
+# (and a new bobi-compute image); until then `mvk_teams.per_team` is False and both report the same.
+MVK_THREADS_MAX = 16
+
+
+def _mvk_threads_auto():
+    """Team size when nothing is set. HOOK for a future cost model (e.g. 4K, or a 1-thread estimate
+    near the period): none exists yet, so 1 — the measured best for lost time at 1080p50."""
+    return 1
+
+
+def _mvk_threads_resolve(cfg, env):
+    """(count, source) — source ∈ env | config | auto. A malformed value falls to the next level."""
+    try:
+        n = int(str(env.get("BOBI_MVK_THREADS") or "0").strip())
+    except ValueError:
+        n = 0
+    if n >= 1:
+        return min(n, MVK_THREADS_MAX), "env"
+    try:
+        n = int(cfg.get("mvk_threads") or 0)
+    except (TypeError, ValueError):
+        n = 0
+    if n >= 1:
+        return min(n, MVK_THREADS_MAX), "config"
+    return max(1, min(int(_mvk_threads_auto()), MVK_THREADS_MAX)), "auto"
+
+
+MVK_THREADS, MVK_THREADS_SOURCE = _mvk_threads_resolve(CONFIG, os.environ)
+if _MVK:
+    bobimxl.mvk_set_threads(MVK_THREADS)
+
+
+def _mvk_teams():
+    """Effective team sizes, read back from the library (0 = no library: numpy, no team)."""
+    n = int(getattr(bobimxl, "mvk_threads", lambda: 0)()) if _MVK else 0
+    return dict(pgm=n, pvw=n, requested=MVK_THREADS, source=MVK_THREADS_SOURCE, per_team=False)
+
 # Nombre d'entrées : 1..MAX_INPUTS. Les slots ne sont PAS ouverts en permanence — `ensure_input`
 # n'ouvre que le PGM, le PVW, le keyer et la destination d'une transition (4 lectures max par
 # trame, quel que soit N) → un slot inutilisé ne coûte ni lecture, ni bande passante, ni CPU.
@@ -2043,6 +2090,7 @@ class MetricsHandler(BaseHTTPRequestHandler):
         payload["plugin_version"] = PLUGIN_VERSION
         payload.update(_rt_published())                          # cf. REAL-TIME PRIORITY
         payload["loop_timing"] = _lt_report()      # cf. TEMPS PERDU PAR LA BOUCLE PGM
+        payload["mvk_teams"] = _mvk_teams()          # cf. OPENMP TEAM SIZE
         if _DW is not None:
             payload["deadline"] = _DW.report()       # cf. DEADLINE WITNESS
         self.send_response(200)
@@ -2251,6 +2299,7 @@ def _state_doc():
     # même objet que :8080 (cf. TEMPS PERDU PAR LA BOUCLE PGM).
     s["loop_timing"] = _lt_report()
     s["mvk_key"] = _MVK_KEY          # keyers à découpe en C (0.23.73) ; False = repli numpy
+    s["mvk_teams"] = _mvk_teams()    # OpenMP team sizes, PGM and PVW (0.23.74)
     s["rt_priority"] = _rt_published()["rt_priority"]
     return s
 
@@ -4168,6 +4217,7 @@ def _lt_report(force=False):
         sections_ms=dict((s, _lt_pct(cols[s])) for s in _LT_SECTIONS),
         overruns_window=int(np.count_nonzero(cols["elapsed"] > 1000.0 / FPS)),
         overruns=int(_lt_over[0]), skipped_slots=int(_lt_over[1]),
+        threads=_mvk_teams(),
         native=dict(pgm=dict(calls=tot(_lt_nat, 0), false=tot(_lt_nat, 1), errors=tot(_lt_nat, 2), by_fn=nat),
                     other=dict(calls=tot(_lt_nat_other, 0), false=tot(_lt_nat_other, 1),
                                errors=tot(_lt_nat_other, 2), by_fn=nat_o)))

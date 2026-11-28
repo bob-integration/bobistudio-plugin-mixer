@@ -1,7 +1,12 @@
 {
-  "version": "0.23.73",
+  "version": "0.23.74",
   "date": "2026-11-28",
   "changes": {
+    "Un seul fil de calcul par défaut pour les noyaux C (0.23.74)": [
+      "Mesuré sur dell-1 le 28/11/2026 (mélangeur 0.23.73, banc vmid 1426, cpuset 1,3,5, SCHED_FIFO 5, 1080p50) : le temps perdu restant de la boucle PGM suit le nombre de fils OpenMP des noyaux C. Avec 1 fil, lost p99.9 de 0,2 à 0,9 ms, contre environ 1,2 ms avec 3 : la boucle attend ses fils au réveil et à la barrière. Un fil tient la période de 20 ms : chroma + DSK linear 11,9 ms, 2 chroma 13,5 ms, DSK linear 4,4 ms (3 fils : 6,7 et 7,1 ms).",
+      "Défaut : 1 fil, pour le PGM comme pour le PVW (avant : un par cœur physique du cpuset, 4 au plus). Paramètre caché `mvk_threads` (0 = automatique, soit 1 aujourd'hui ; un futur modèle de coût pourra relever ce nombre en 4K). La variable d'environnement BOBI_MVK_THREADS, si elle est posée, l'emporte sur le paramètre. Lu au démarrage du script : ce n'est pas un réglage à chaud, il n'est donc pas exposé aux macros.",
+      "Un seul nombre pour les deux équipes : libbobi_mvk (ABI 8) garde un compte global, passé à chaque noyau en num_threads(...). Un nombre distinct pour le PVW demandera un compte par fil dans le noyau C et une nouvelle image. Publié dans /state et sur :8080 (`mvk_teams` : pgm, pvw, requested, source, per_team), et dans `loop_timing.threads`."
+    ],
     "Keyers chroma et linear en C (0.23.73)": [
       "Le keyer chroma et le keyer linear/luma (keyers amont et DSK) passent par un noyau C (libbobi_mvk ABI 8, image bobi-compute >= 0.85) : la lecture de la table de découpe et le composite sur le PGM se font en une passe par plan et par bande, l'alpha n'est plus construit en mémoire. Le chroma mesurait 11 à 12 ms par image 1080p en numpy (dell-1, 12/11), assez pour faire tomber le mélangeur à 40 i/s avec un DSK linear à l'antenne.",
       "Même image à l'octet près que le calcul numpy, qui reste le repli. Un repli n'est jamais silencieux : /state et :8080 disent si le noyau est là (`mvk_key`), et chaque appel refusé est compté dans `loop_timing` (colonne False). Sur une image plus ancienne, rien ne change sauf ce compteur.",

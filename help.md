@@ -356,6 +356,13 @@ Le mélangeur peut composer et publier ses trois sorties **bande par bande** au 
   préemption) — en p50/p99/p99.9/max sur 60 s ; aussi le retard de réveil sur le créneau, le temps
   passé dans les noyaux C et celui des parties Python/numpy (keyers, masques de volet), les créneaux
   sautés, et les replis numpy d'un noyau C qui a refusé (`native.pgm.false`).
+- **Fils de calcul des noyaux C** (`mvk_teams`, sur `:8080` et dans `/state`) : nombre de fils
+  OpenMP effectif du PGM et du PVW, et d'où il vient (`source`). Défaut 1 (0.23.74) : mesuré sur
+  dell-1 le 28/11/2026, la boucle PGM perd moins de temps avec 1 fil (p99.9 0,2 à 0,9 ms) qu'avec 3
+  (environ 1,2 ms), et un fil tient la période en 1080p50 (chroma + DSK linear 11,9 ms). Ordre de
+  priorité : variable d'environnement `BOBI_MVK_THREADS`, puis paramètre caché `mvk_threads`
+  (0 = automatique), puis automatique (1). Lu au démarrage ; même nombre pour le PGM et le PVW
+  (`per_team: false`) tant que le noyau C n'a qu'un compte global.
 
 ## Notes
 

@@ -598,5 +598,7 @@
   "plugin.mixer.dve_distribute_v": "Distribuer verticalement (3 minimum)",
   "plugin.mixer.dve_snap": "Aimant",
   "plugin.mixer.dve_snap_tip": "Aimante aux bords et au centre du cadre et aux autres DVE ; les flèches le contournent.",
-  "plugin.mixer.dve_keys": "Raccourcis du placement DVE"
+  "plugin.mixer.dve_keys": "Raccourcis du placement DVE",
+  "type.mixer.cfg.mvk_threads.label": "Fils de calcul des noyaux C",
+  "type.mixer.cfg.mvk_threads.help": "Nombre de fils OpenMP des noyaux C (keyers, transitions), le même pour le PGM et le PVW. 0 = automatique (1 aujourd'hui : le moins de temps perdu par la boucle PGM, mesuré sur dell-1 le 28/11/2026). La variable d'environnement BOBI_MVK_THREADS, si elle est posée, l'emporte. Pris en compte au redémarrage du script."
 }
