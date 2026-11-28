@@ -430,6 +430,8 @@ def _read_whole(slot):
     Programme d'une M/E (ré-entrée, 0.23.75) : celui composé juste avant dans la trame."""
     if _is_me_src(slot):
         return _ME_WHOLE.get(slot), None
+    if slot == SRC_BLACK:
+        return None, None              # black (0.23.77): no input, the caller composes black
     r = ensure_input(slot)
     f, ts = lire_frame_yuv(r)
     if f:
@@ -653,6 +655,16 @@ if _NK_ASKED != N_KEYERS:
 # first; its keyer count stays the top-level `n_keyers`). Changing the number = a redeploy.
 MAX_MES = 4
 ME_SRC_BASE = 1000          # internal slot of M/E k's program used as a source: ME_SRC_BASE + k
+# BLACK as a source (0.23.77, substitution tables): what a table gives for a source it does not list
+# when it says « black », or a row whose replacement is "black". Never an input: never bound, never
+# read, never in a tally. A number above any input and below the M/E programs, so that an index into
+# the inputs fails loudly instead of wrapping (a negative value would read the LAST input).
+SRC_BLACK = 999
+# Virtual M/Es (0.23.77, output tables): an output whose table changes something in its image is
+# composed by a COPY of its M/E (sources replaced), id VME_STRIDE * table id + M/E — and so is every
+# M/E re-entered in it that the table changes. Ids above MAX_MES, below VME_LIMIT.
+VME_STRIDE = 10
+VME_LIMIT = 200
 
 
 def _mes_config(raw):
@@ -704,7 +716,7 @@ if _mes_warn:
 
 def _is_me_src(v):
     """Is this internal source an M/E program (re-entry)?"""
-    return isinstance(v, int) and not isinstance(v, bool) and ME_SRC_BASE < v <= ME_SRC_BASE + MAX_MES
+    return isinstance(v, int) and not isinstance(v, bool) and ME_SRC_BASE < v < ME_SRC_BASE + VME_LIMIT
 
 
 def _parse_src(v):
@@ -713,6 +725,8 @@ def _parse_src(v):
     with the loop named (cf. _me_cycle), not here."""
     if isinstance(v, str):
         s_ = v.strip().lower().replace(" ", "").replace("/", "")
+        if s_ in ("black", "blk"):
+            return SRC_BLACK            # black (0.23.77, cf. SRC_BLACK)
         if s_.startswith("me"):
             try:
                 k = int(s_[2:])
@@ -725,13 +739,15 @@ def _parse_src(v):
         return None
     if 0 <= n < N_INPUTS:
         return n
-    if ME_SRC_BASE < n <= ME_SRC_BASE + N_MES:
+    if ME_SRC_BASE < n <= ME_SRC_BASE + N_MES or n == SRC_BLACK:
         return n
     return None
 
 
 def _src_pub(v):
     """Internal source -> published form: the input number, or "me<k>"."""
+    if v == SRC_BLACK:
+        return "black"
     return ("me%d" % (v - ME_SRC_BASE)) if _is_me_src(v) else v
 
 
@@ -1334,7 +1350,7 @@ def _layer_of_key(key):
 
 def _out_has(o, li, k):
     """La couche `li` (réglages `k`) est-elle sur la sortie `o` ? Sortie 1 : un keyer par son `clean`."""
-    if o.get("me", 1) != 1:
+    if o.get("base", o.get("me", 1)) != 1:   # `base`: an output composed by a virtual M/E (0.23.77)
         return li in o.get("layers", ())     # output of another M/E (0.23.75): its list, no `clean`
     if o["id"] == OUTPUT_ID_CLEAN and li < N_KEYERS:
         return bool(k.get("clean"))
@@ -1521,6 +1537,11 @@ def _outputs_pub():
     if N_MES > 1:                    # (0.23.75) the M/E of each output — absent on a 1-M/E mixer
         for d, o in zip(pub, OUTPUTS):
             d["me"] = o.get("me", 1)
+    for d, o in zip(pub, OUTPUTS):   # (0.23.77) its substitution table, when it has one
+        if o.get("table"):
+            _t = _tbl(o["table"])
+            d["table"] = _t["name"] if _t else None
+            d["table_id"] = o["table"]
     return pub
 
 
@@ -1920,6 +1941,590 @@ def _me_break_loops():
 
 _me_break_loops()
 
+
+# ─── BUS LINKS AND SUBSTITUTION TABLES (0.23.77, 2026-11-28, Cyril's decisions) ───────────────
+# TABLES — named, owned by the mixer: rows « source → replacement » (sources = the inputs, "me<k>"
+# and "black"), and for each table what a source it does NOT list gives on a LINK: `same` (that same
+# source), `hold` (the follower does not move) or `black`. On an OUTPUT, a source a table does not
+# list always stays itself (the table's `missing` does not apply there).
+# LINKS — leader bus → follower bus, through a table (none = the same source). A bus is any selection
+# bus: « me<k>.pgm », « me<k>.pvw », the fill and key of every keyer « me<k>.k<n>.fill|key », the
+# fill and key of the DSKs « dsk<n>.fill|key ». One leader per follower; chains allowed; a loop is
+# REFUSED when the link is saved (409 `link_cycle`, the loop named, like `me_cycle`).
+#   · The follower changes on the SAME frame as its leader: links are propagated inside the frame
+#     latch, under the very lock that freezes the frame (and again at the end of every control
+#     request, so that /state and the persisted snapshot already carry the follower).
+#   · A choice made by hand on a follower holds until the leader changes again; the link stays on.
+#   · AUTO / T-bar of a PGM leader, per link: `cut_at_end` (the follower cuts when the leader's
+#     transition ends) or `same_transition` (the follower plays the same transition — same start,
+#     duration and preset snapshot, so it ends on the same frame — towards the replacement).
+#   · Key-follows-fill is a link like any other (a table of pairs « GFX 1 → GFX 1 K »).
+# OUTPUT TABLE — an output may carry a table: in ITS image only, every source the table lists is
+# replaced at once — background (both sides of a transition), fill and key of keyers and DSKs — and
+# INSIDE the M/Es re-entered in it (that M/E is recomposed for this output: a VIRTUAL M/E, cf.
+# VME_STRIDE, cost accepted by Cyril). The desk does not move. The output's tally lists the
+# sources REALLY in its image (the replacements). No table on any output: the frame path is the
+# one of 0.23.76, byte for byte.
+# Everything is set HOT (POST /tables, POST /links, POST /outputs {{table}}) and persisted with the
+# delays document (keys `tables`, `links`, `output_tables`, absent when empty).
+MAX_TABLES = 16
+TABLE_ROWS_MAX = 64
+TABLE_NAME_MAX = 32
+MAX_LINKS = 32
+LINK_STATES_PUBLISHED = 8         # link.<n>.on|table always present for n = 1..8 (macro states)
+TABLE_MISSING = ("same", "hold", "black")
+LINK_AUTO = ("cut_at_end", "same_transition")
+_UNSEEN = object()
+_link_seen = dict()               # link id -> leader value last propagated
+_link_refused = [0]               # follower changes refused (an M/E loop), counted
+
+
+def _bus_parse(raw):
+    """A bus id as given -> its reference dict(id, me, kind, n, field), or None.
+    « pgm », « pvw », « k<n>.fill » without an M/E address M/E 1; « dsk<n>.fill|key »."""
+    s_ = str(raw or "").strip().lower().replace(" ", "")
+    parts = [p for p in s_.split(".") if p]
+    if not parts:
+        return None
+    fields = dict(fill="input", key="key_input")
+    if parts[0].startswith("dsk"):
+        try:
+            n = int(parts[0][3:])
+        except ValueError:
+            return None
+        if not 1 <= n <= N_DSK or len(parts) != 2 or parts[1] not in fields:
+            return None
+        return dict(id="dsk%d.%s" % (n, parts[1]), me=1, kind="dsk", n=n - 1, field=fields[parts[1]])
+    me = 1
+    if parts[0].startswith("me"):
+        try:
+            me = int(parts[0][2:])
+        except ValueError:
+            return None
+        parts = parts[1:]
+    if not 1 <= me <= N_MES or not parts:
+        return None
+    if len(parts) == 1 and parts[0] in ("pgm", "pvw"):
+        return dict(id="me%d.%s" % (me, parts[0]), me=me, kind="bus", n=None, field=parts[0])
+    if len(parts) == 2 and parts[0].startswith("k") and parts[1] in fields:
+        try:
+            n = int(parts[0][1:])
+        except ValueError:
+            return None
+        if not 1 <= n <= ME_N_KEYERS[me - 1]:
+            return None
+        return dict(id="me%d.k%d.%s" % (me, n, parts[1]), me=me, kind="keyer", n=n - 1, field=fields[parts[1]])
+    return None
+
+
+def _bus_all():
+    """Every bus of this mixer, in desk order (live options of the macro actions and of ⚙)."""
+    out = []
+    for k in range(1, N_MES + 1):
+        out += ["me%d.pgm" % k, "me%d.pvw" % k]
+        for n in range(1, ME_N_KEYERS[k - 1] + 1):
+            out += ["me%d.k%d.fill" % (k, n), "me%d.k%d.key" % (k, n)]
+    for n in range(1, N_DSK + 1):
+        out += ["dsk%d.fill" % n, "dsk%d.key" % n]
+    return out
+
+
+def _bus_holder(ref):
+    """(dict, key) that holds the bus value (appelant sous state_lock)."""
+    if ref["kind"] == "bus":
+        return _me_state(ref["me"]), ref["field"]
+    if ref["kind"] == "dsk":
+        return state["dsks"][ref["n"]], ref["field"]
+    return _me_state(ref["me"])["keyers"][ref["n"]], ref["field"]
+
+
+def _bus_get(ref):
+    d, f = _bus_holder(ref)
+    return d.get(f)
+
+
+def _bus_apply(ref, v):
+    """Selects `v` on a follower bus as its own route would (appelant sous state_lock): PGM / PVW
+    as hot buses (cf. _hot_bus), a keyer or DSK source as its field. False if refused: the source
+    would close a loop between M/Es (never applied, counted)."""
+    M = _me_state(ref["me"])
+    if _me_would_loop(M, [v]):
+        _link_refused[0] += 1
+        return False
+    if ref["kind"] == "bus":
+        with _me_ctx(ref["me"]):
+            _hot_bus(ref["field"], v)
+            M[ref["field"]] = v
+    else:
+        d, f = _bus_holder(ref)
+        d[f] = v
+    return True
+
+
+def _tbl(tid):
+    """Table by id (appelant sous state_lock), or None."""
+    for t in state["tables"]:
+        if t["id"] == tid:
+            return t
+    return None
+
+
+def _tbl_find(v):
+    """Table named by a request: its id (number) or its name. None if unknown."""
+    if v is None or isinstance(v, bool):
+        return None
+    for t in state["tables"]:
+        if str(t["id"]) == str(v).strip() or t["name"].lower() == str(v).strip().lower():
+            return t
+    return None
+
+
+def _tbl_map(t, v, link=True):
+    """What table `t` gives for source `v`: its replacement, else (a link) the table's rule for a
+    source it does not list — `v` (same), None (hold: do not move), black. No table: `v`."""
+    if t is None:
+        return v
+    if v in t["map"]:
+        return t["map"][v]
+    if not link:
+        return v
+    m = t["missing"]
+    return v if m == "same" else (None if m == "hold" else SRC_BLACK)
+
+
+def _tbl_pub(t):
+    return dict(id=t["id"], name=t["name"], missing=t["missing"],
+                rows=[dict(src=_src_pub(a), dst=_src_pub(b)) for a, b in t["rows"]])
+
+
+def _tbl_norm(doc, tid, warn=None):
+    """A table document -> the internal table, or (None, [rejected fields]). Rows: [{{src, dst}}] or
+    [[src, dst]]; a source listed twice keeps its last row."""
+    bad = []
+    name = str((doc or dict()).get("name") or "").strip()[:TABLE_NAME_MAX]
+    if not name:
+        bad.append("name")
+    miss = str((doc or dict()).get("missing") or "same").strip().lower()
+    if miss not in TABLE_MISSING:
+        bad.append("missing")
+    rows = []
+    raw = (doc or dict()).get("rows") or []
+    if not isinstance(raw, list) or len(raw) > TABLE_ROWS_MAX:
+        bad.append("rows")
+        raw = []
+    for r in raw:
+        if isinstance(r, dict):
+            a, b = r.get("src"), r.get("dst")
+        elif isinstance(r, (list, tuple)) and len(r) == 2:
+            a, b = r
+        else:
+            a = b = None
+        sa, sb = _parse_src(a), _parse_src(b)
+        if sa is None or sb is None or sa == SRC_BLACK:
+            bad.append("rows")
+            break
+        rows = [x for x in rows if x[0] != sa] + [(sa, sb)]
+    if bad:
+        return None, bad
+    return dict(id=tid, name=name, missing=miss, rows=rows, map=dict(rows)), []
+
+
+def _link_pub(L):
+    t = _tbl(L["table"]) if L["table"] else None
+    return dict(id=L["id"], leader=L["leader"], follower=L["follower"], table=(t["name"] if t else None),
+                table_id=L["table"], auto=L["auto"], on=bool(L["on"]))
+
+
+def _links_order(links):
+    """Links in propagation order (a leader's link before its followers'), or (None, cycle)."""
+    by_f = dict((L["follower"], L) for L in links)
+    for L in links:
+        seen = [L["follower"]]
+        x = L["leader"]
+        while x is not None:
+            seen.append(x)
+            if x == L["follower"]:
+                return None, seen
+            nxt = by_f.get(x)
+            x = nxt["leader"] if nxt is not None else None
+            if len(seen) > len(links) + 2:
+                break
+    order = []
+    done = set()
+
+    def visit(L):
+        if L["id"] in done:
+            return
+        up = by_f.get(L["leader"])
+        if up is not None:
+            visit(up)
+        done.add(L["id"])
+        order.append(L)
+    for L in links:
+        visit(L)
+    return order, None
+
+
+def _link_mirror(L, lr, fr, t):
+    """`same_transition` on a PGM → PGM link (appelant sous state_lock): the follower M/E plays the
+    leader's AUTO or T-bar — same start instant, same duration, same preset snapshot — towards the
+    replacement of the leader's incoming source. Marked on both sides (`_lk` on the leader's move,
+    `_link` on the mirror): a move is mirrored once, a mirror whose leader's move is gone is
+    cancelled (CUT during the AUTO), a mirrored T-bar ends with its leader (committed or not)."""
+    LM, FM, lid = _me_state(lr["me"]), _me_state(fr["me"]), L["id"]
+    lt, ft = LM["transition"], FM["transition"]
+    if ft is not None and ft.get("_link") == lid and (lt is None or lid not in (lt.get("_lk") or ())):
+        FM["transition"] = None
+        ft = None
+    if lt is not None and lt.get("bgd") and lid not in (lt.get("_lk") or ()):
+        lt["_lk"] = set(lt.get("_lk") or ()) | set([lid])
+        to = _tbl_map(t, lt["bgd"]["to_idx"])
+        if (ft is None and FM["manual_mix"] is None and to is not None and to != FM["pgm"]
+                and not _me_would_loop(FM, [to])):
+            FM["transition"] = dict(start=lt["start"], duration_ms=lt["duration_ms"],
+                                    bgd=dict(from_idx=FM["pgm"], to_idx=to, flip_to_pvw=FM["pgm"]),
+                                    keyers=dict(), preset=lt.get("preset"), _link=lid)
+    lm, fm = LM["manual_mix"], FM["manual_mix"]
+    if fm is not None and fm.get("_link") == lid:
+        if lm is None or lid not in (lm.get("_lk") or ()):
+            if LM["pgm"] == fm.get("_lto"):          # the leader's T-bar went through: so does the mirror
+                FM["pgm"] = fm["bgd"]["to_idx"]
+                FM["pvw"] = fm["bgd"]["from_idx"]
+            FM["manual_mix"] = None
+        else:
+            # Same gesture: the leader's position, and its incoming source (a hot bus may change it).
+            lto = (lm.get("bgd") or dict()).get("to_idx")
+            to = _tbl_map(t, lto) if lto is not None else None
+            to = fm["bgd"]["to_idx"] if to is None else to
+            if fm["alpha"] != lm["alpha"] or fm["_lto"] != lto or to != fm["bgd"]["to_idx"]:
+                FM["manual_mix"] = dict(fm, alpha=lm["alpha"], _lto=lto, bgd=dict(fm["bgd"], to_idx=to))
+    elif lm is not None and lm.get("bgd") and lid not in (lm.get("_lk") or ()):
+        lm["_lk"] = set(lm.get("_lk") or ()) | set([lid])
+        to = _tbl_map(t, lm["bgd"]["to_idx"])
+        if (fm is None and FM["transition"] is None and to is not None and to != FM["pgm"]
+                and not _me_would_loop(FM, [to])):
+            FM["manual_mix"] = dict(alpha=lm["alpha"], bgd=dict(from_idx=FM["pgm"], to_idx=to), keyers=dict(),
+                                    preset=lm.get("preset"), _link=lid, _lto=lm["bgd"]["to_idx"])
+
+
+def _links_step():
+    """Propagates every link that is on, leaders first (appelant sous state_lock). A follower moves
+    only when its leader's value CHANGED since the last propagation — a choice made by hand on the
+    follower holds until then."""
+    for L in _LINKS_ORDER[0]:
+        if not L["on"]:
+            continue
+        lr, fr = L["_lr"], L["_fr"]
+        t = _tbl(L["table"]) if L["table"] else None
+        if L["auto"] == "same_transition" and lr["field"] == "pgm" and fr["field"] == "pgm" and lr["me"] != fr["me"]:
+            _link_mirror(L, lr, fr, t)
+        cur = _bus_get(lr)
+        if _link_seen.get(L["id"], _UNSEEN) == cur:
+            continue
+        _link_seen[L["id"]] = cur
+        v = _tbl_map(t, cur)
+        if v is None or v == _bus_get(fr):
+            continue
+        _bus_apply(fr, v)
+
+
+def _me_end_transition(M, now):
+    """End of a finished transition of M/E `M` at instant `now` (appelant sous state_lock, dans
+    _me_ctx) — the same steps as the frame latch, done FIRST when links exist so that every M/E
+    ends its move against the same instant before the links propagate (cf. _links_latch)."""
+    tr = M["transition"]
+    if tr is None or (now - tr["start"]) * 1000.0 < tr["duration_ms"]:
+        return
+    if tr.get("bgd"):
+        M["pgm"] = tr["bgd"]["to_idx"]
+        M["pvw"] = tr["bgd"]["flip_to_pvw"]
+        _nr_after(tr.get("preset"))
+    for _ki, _kp in (tr.get("keyers") or dict()).items():
+        _layer(_ki)["active"] = _kp["to_active"]
+    M["transition"] = None
+
+
+def _links_latch(now):
+    """At the frame latch, links on (appelant sous state_lock): every M/E ends its finished move at
+    the SAME instant, then the links propagate — the followers are latched with their leaders."""
+    for _k in range(1, N_MES + 1):
+        with _me_ctx(_k) as _M_:
+            _me_end_transition(_M_, now)
+    _links_step()
+
+
+def _links_after_post():
+    """End of a control request: propagate at once (the persisted snapshot and /state carry the
+    follower); the frame latch does it anyway, on the same frame."""
+    if state["links"]:
+        with state_lock:
+            _links_step()
+
+
+def _links_set(links):
+    """Installs a validated list of links (appelant sous state_lock)."""
+    order, cyc = _links_order(links)
+    if order is None:
+        return cyc
+    state["links"] = links
+    _LINKS_ORDER[0] = order
+    return None
+
+
+def _links_refs(L):
+    L["_lr"] = _bus_parse(L["leader"])
+    L["_fr"] = _bus_parse(L["follower"])
+    return L
+
+
+_LINKS_ORDER = [[]]
+
+
+def _latch_out_tables():
+    """{{output id: (table id, map)}} of the outputs whose table lists something, or None — frozen
+    for the frame (appelant sous state_lock)."""
+    res = None
+    for o in OUTPUTS:
+        tid = o.get("table")
+        if tid:
+            t = _tbl(tid)
+            if t is not None and t["map"]:
+                res = res or dict()
+                res[o["id"]] = (tid, dict(t["map"]))
+    return res
+
+
+def _vme_expand(Ls, outs, otabs):
+    """VIRTUAL M/Es of the frame (0.23.77): for an output whose table changes something in its
+    image, a copy of its M/E with every listed source replaced — background (both sides), fill
+    and key of every layer — and, the same way, a copy of every M/E re-entered in it that the
+    table changes (recursively). An M/E the table does not change is used as it is (no copy, no
+    cost). Two outputs with the same table on the same M/E share one copy. Returns (M/Es, outputs):
+    the outputs concerned point to their copy (`me` = its id, `base` = their M/E)."""
+    byk = dict((L["k"], L) for L in Ls)
+    extra = []
+    memo = dict()
+
+    def virt(tid, m, d, stack):
+        key = (tid, d)
+        if key in memo:
+            return memo[key]
+        L = byk.get(d)
+        if L is None or d in stack:
+            return d
+
+        def sub(v):
+            v2 = m.get(v, v)
+            if _is_me_src(v2) and (v2 - ME_SRC_BASE) in byk:
+                return ME_SRC_BASE + virt(tid, m, v2 - ME_SRC_BASE, stack + (d,))
+            return v2
+        nl = dict(L)
+        ch = False
+        for f in ("from_idx", "to_idx", "pgm"):
+            nl[f] = sub(L[f])
+            ch = ch or nl[f] != L[f]
+        nks = []
+        for ks in L["keyers"]:
+            c = None
+            if ks.get("type") != "web":
+                for f in ("input", "key_input"):
+                    if f in ks:
+                        nv = sub(ks[f])
+                        if nv != ks[f]:
+                            c = c if c is not None else dict(ks)
+                            c[f] = nv
+            ch = ch or c is not None
+            nks.append(ks if c is None else c)
+        if not ch:
+            memo[key] = d
+            return d
+        vk = VME_STRIDE * tid + d
+        nl.update(k=vk, base=d, keyers=nks, pvw_keyers=[], pvw_bgd=nl["pgm"])
+        extra.append(nl)
+        memo[key] = vk
+        return vk
+    outs2 = []
+    for o in outs:
+        tt = otabs.get(o["id"])
+        me = o.get("me", 1)
+        vk = virt(tt[0], tt[1], me, ()) if tt is not None else me
+        outs2.append(o if vk == me else dict(o, me=vk, base=me))
+    return (Ls + extra if extra else Ls), outs2
+
+
+def _tables_links_init():
+    """Tables, links and output tables at start: the persisted document (`delays.tables`,
+    `delays.links`, `delays.output_tables`). An unreadable entry is dropped, SIGNALLED."""
+    global CONFIG_WARNING
+    warn = []
+    dl = CONFIG.get("delays") if isinstance(CONFIG.get("delays"), dict) else dict()
+    tabs = []
+    for d in (dl.get("tables") or [])[:MAX_TABLES] if isinstance(dl.get("tables"), list) else []:
+        try:
+            tid = int((d or dict()).get("id"))
+        except (TypeError, ValueError):
+            tid = 0
+        if not 1 <= tid <= MAX_TABLES or any(t["id"] == tid for t in tabs):
+            warn.append("table %r" % ((d or dict()).get("name"),))
+            continue
+        t, bad = _tbl_norm(d, tid)
+        if t is None or any(x["name"].lower() == t["name"].lower() for x in tabs):
+            warn.append("table %r" % ((d or dict()).get("name"),))
+            continue
+        tabs.append(t)
+    state["tables"] = tabs
+    links = []
+    for d in (dl.get("links") or [])[:MAX_LINKS] if isinstance(dl.get("links"), list) else []:
+        d = d if isinstance(d, dict) else dict()
+        L, err = _link_build(d, None, links)
+        if L is not None and _links_order(links + [L])[0] is None:
+            L, err = None, "link_cycle"
+        if L is None:
+            warn.append("link %s → %s (%s)" % (d.get("leader"), d.get("follower"), err))
+            continue
+        links.append(L)
+    state["links"] = []
+    _LINKS_ORDER[0] = []
+    cyc = _links_set(links)
+    if cyc:
+        warn.append("links in a loop: %s" % " → ".join(cyc))
+    ot = dl.get("output_tables") if isinstance(dl.get("output_tables"), dict) else dict()
+    for o in OUTPUTS:
+        o["table"] = None
+        v = ot.get(str(o["id"]))
+        if v not in (None, ""):
+            t = _tbl_find(v)
+            if t is None:
+                warn.append("output %d: table %r" % (o["id"], v))
+            else:
+                o["table"] = t["id"]
+    if warn:
+        w = "liens et tables ignorés : " + " ; ".join(warn)
+        CONFIG_WARNING = (CONFIG_WARNING + " ; " + w) if CONFIG_WARNING else w
+        log("CONFIG: links and tables dropped: " + "; ".join(warn), "warning")
+
+
+def _link_build(d, lid, links):
+    """A link document -> (link, None) or (None, error code). `links` = the other links (follower
+    taken by one of them -> refused). Loops are checked on the whole list (cf. _links_set)."""
+    lr, fr = _bus_parse(d.get("leader")), _bus_parse(d.get("follower"))
+    if lr is None:
+        return None, "leader"
+    if fr is None:
+        return None, "follower"
+    if lr["id"] == fr["id"]:
+        return None, "link_self"
+    if any(x["follower"] == fr["id"] and x["id"] != lid for x in links):
+        return None, "link_follower_taken"
+    tid = None
+    if d.get("table") not in (None, "", 0):
+        t = _tbl_find(d.get("table"))
+        if t is None:
+            return None, "table_unknown"
+        tid = t["id"]
+    auto = str(d.get("auto") or "cut_at_end").strip().lower()
+    if auto not in LINK_AUTO:
+        return None, "auto"
+    if lid is None:
+        try:
+            lid = int(d.get("id"))
+        except (TypeError, ValueError):
+            lid = 0
+        used = set(x["id"] for x in links)
+        if not 1 <= lid <= MAX_LINKS or lid in used:
+            lid = next((n for n in range(1, MAX_LINKS + 1) if n not in used), None)
+            if lid is None:
+                return None, "link_full"
+    return _links_refs(dict(id=lid, leader=lr["id"], follower=fr["id"], table=tid, auto=auto,
+                            on=_as_bool(d.get("on", True)))), None
+
+
+def _links_doc():
+    """`tables`, `links`, `output_tables` of the persisted document — only the non-empty ones
+    (appelant sous state_lock)."""
+    d = dict()
+    if state["tables"]:
+        d["tables"] = [_tbl_pub(t) for t in state["tables"]]
+    if state["links"]:
+        d["links"] = [dict((k, v) for k, v in _link_pub(L).items() if k != "table") for L in state["links"]]
+        for x, L in zip(d["links"], state["links"]):
+            x["table"] = L["table"]
+    ot = dict((str(o["id"]), o["table"]) for o in OUTPUTS if o.get("table"))
+    if ot:
+        d["output_tables"] = ot
+    return d
+
+
+def _links_state():
+    """/state part of the links and tables (appelant sous state_lock)."""
+    links = [_link_pub(L) for L in state["links"]]
+    by = dict((L["id"], L) for L in links)
+    link = dict()
+    for n in range(1, max(LINK_STATES_PUBLISHED, max(by) if by else 0) + 1):
+        L = by.get(n)
+        link[str(n)] = (dict(on=L["on"], table=L["table"], leader=L["leader"], follower=L["follower"])
+                        if L else dict(on=False, table=None, leader=None, follower=None))
+    return dict(tables=[_tbl_pub(t) for t in state["tables"]], links=links, n_links=len(links), link=link,
+                links_refused=_link_refused[0])
+
+
+def _links_options():
+    """GET /links: the documents, and the live option lists of the macro actions and of ⚙."""
+    with state_lock:
+        st = _links_state()
+        names = dict((o["id"], o["name"]) for o in OUTPUTS)
+        ot = dict((str(o["id"]), o.get("table")) for o in OUTPUTS)
+    srcs = ([dict(value=i, label="#%d" % (i + 1)) for i in range(N_INPUTS)]
+            + [dict(value="me%d" % k, label="M/E %d" % k) for k in range(1, N_MES + 1) if N_MES > 1]
+            + [dict(value="black", label="BLACK")])
+    return dict(st, buses=[dict(value=b, label=b) for b in _bus_all()],
+                tables_items=[dict(value=t["id"], label=t["name"]) for t in st["tables"]],
+                links_items=[dict(value=L["id"], label="%s → %s" % (L["leader"], L["follower"])) for L in st["links"]],
+                sources=srcs, outputs_tables=ot, output_names=dict((str(k), v) for k, v in names.items()),
+                caps=dict(max_tables=MAX_TABLES, table_rows_max=TABLE_ROWS_MAX, table_name_max=TABLE_NAME_MAX,
+                          max_links=MAX_LINKS, table_missing=list(TABLE_MISSING), link_auto=list(LINK_AUTO)))
+
+
+def _thru_table(path, body):
+    """« Take a source THROUGH a table » (0.23.77, option `table` of the selection actions: /pgm,
+    /pvw, /keyer/input, /dsk/input): `input` / `key_input` replaced by what the table gives — a
+    source it does not list follows its rule (same, hold = nothing changes, black). Returns
+    (body, None), (None, "held") or (None, error code)."""
+    with state_lock:
+        t = _tbl_find(body.get("table"))
+        if t is None:
+            return None, "table_unknown"
+        b = dict(body)
+        b.pop("table", None)
+        moved = False
+        for f in ("input", "key_input"):
+            if f not in b:
+                continue
+            v = _parse_src(b[f])
+            if v is None:
+                continue            # the route refuses it, as without a table
+            w = _tbl_map(t, v)
+            if w is None:
+                b.pop(f)
+            else:
+                b[f] = _src_pub(w)
+                moved = True
+    if not moved:
+        return None, "held"
+    return b, None
+
+
+_THRU_PATHS = ("/pgm", "/pvw", "/keyer/input", "/dsk/input")
+
+
+def _thru_path(path):
+    return path in _THRU_PATHS or (path.startswith("/dsk/") and path.endswith("/input"))
+
+
+state["tables"] = []
+state["links"] = []
+_tables_links_init()
+
 def _nr_after(used):
     """Fin d'une transition du fond (appelant sous state_lock) : en N/R, le sens du PROCHAIN volet
     s'inverse — seulement si ce qui vient d'être joué ÉTAIT un volet (`used` = preset capté au
@@ -2181,11 +2786,13 @@ def _tally_inputs(bgd_active, bgd_alpha, bgd_from_idx, bgd_to_idx, pgm, keyers_n
     for o in outs:                   # chaque sortie : même fond, SES couches
         s_ = set(on)
         _vis([k for pos, k in enumerate(keyers_now) if _out_has(o, k.get("_i", pos), k)], s_)
+        s_.discard(SRC_BLACK)            # black (0.23.77) is no source: nothing to light
         per[str(o["id"])] = sorted(s_)
         if o["tally"]:
             union |= s_
     pv = set([int(pvw_bgd)])
     _vis(pvw_keyers, pv)
+    pv.discard(SRC_BLACK)
     return dict(pgm=sorted(union), clean=per.get(str(OUTPUT_ID_CLEAN), []), pvw=sorted(pv), outputs=per)
 
 
@@ -2803,6 +3410,15 @@ def _state_doc():
             s["me"][str(_k)] = dict(pgm=None, pvw=None, on_air=False, linked=False, transition=False)
         if N_MES > 1:
             s["mes"] = [_me_doc(_k) for _k in range(1, N_MES + 1)]
+        # Liens de bus et tables (0.23.77) : documents, `link.<n>.on|table` (états de macro, n = 1..8
+        # toujours présents), bornes ; `links` des caps = options de l'arbre de paramètres (table d'un lien).
+        s.update(_links_state())
+        s["caps"]["max_tables"] = MAX_TABLES
+        s["caps"]["max_links"] = MAX_LINKS
+        s["caps"]["table_missing"] = list(TABLE_MISSING)
+        s["caps"]["link_auto"] = list(LINK_AUTO)
+        s["caps"]["buses"] = _bus_all()
+        s["caps"]["links"] = dict(table=[""] + [t["name"] for t in state["tables"]], auto=list(LINK_AUTO))
     s["inputs_timing"] = _inputs_timing()   # hors verrou : il le reprend
     # Temps perdu par la boucle PGM (0.23.69) — HORS du verrou d'état, que la boucle prend au latch :
     # même objet que :8080 (cf. TEMPS PERDU PAR LA BOUCLE PGM).
@@ -2955,9 +3571,13 @@ def _state_signature():
                          tuple(bool(k.get("active")) for k in M["keyers"]),
                          tuple(sorted(M["key_autos"])), M["manual_mix"] is None, bool(M["linked"]))
                         for M in state["mes"])
+        # Liens (0.23.77) : un suiveur bougé par la boucle (fin d'AUTO du meneur) est poussé.
+        lk_sig = tuple(_bus_get(L["_fr"]) for L in state["links"]) if state["links"] else ()
     t = _tally_now
     # Sources non synchrones (0.23.57) : la liste ne change qu'à une transition → une poussée.
     extra = (mes_sig, repr(sorted((t.get("mes") or dict()).items()))) if mes_sig else ()
+    if lk_sig:
+        extra = (extra[0] if extra else (), extra[1] if extra else "", lk_sig)
     return sig + ((tuple(t.get("pgm") or ()), tuple(t.get("clean") or ()), tuple(t.get("pvw") or ())),
                   tuple(_unsync_now), tuple(_dead_inputs_pub())) + extra
 
@@ -3224,6 +3844,7 @@ class ControlHandler(BaseHTTPRequestHandler):
         try:
             with _ctl_serial:
                 self._do_POST_serial()
+                _links_after_post()        # links (0.23.77): the follower before any snapshot
         finally:
             _state_bump()
 
@@ -3243,7 +3864,7 @@ class ControlHandler(BaseHTTPRequestHandler):
             items.extend(d for d in body["outputs"] if isinstance(d, dict))
         if "output" in body:
             one = dict(id=body.get("output"))
-            for f in ("tally", "layers", "layer", "on", "name", "me"):
+            for f in ("tally", "layers", "layer", "on", "name", "me", "table"):
                 if f in body:
                     one[f] = body[f]
             items.append(one)
@@ -3272,6 +3893,15 @@ class ControlHandler(BaseHTTPRequestHandler):
                         ops.append(("name", o, nm))
                 if "tally" in d:
                     ops.append(("tally", o, _as_bool(d["tally"])))
+                if "table" in d:
+                    # Table de sortie (0.23.77) : id ou nom, vide = aucune.
+                    if d.get("table") in (None, "", 0):
+                        ops.append(("table", o, None))
+                    else:
+                        _t = _tbl_find(d.get("table"))
+                        if _t is None:
+                            bad.append("table"); continue
+                        ops.append(("table", o, _t["id"]))
                 if "me" in d and _me_of_output(d) != o.get("me", 1):
                     self._reply(409, {{"error": "changer la M/E d'une sortie demande un redéploiement",
                                       "code": "redeploy_required"}}); return
@@ -3315,6 +3945,8 @@ class ControlHandler(BaseHTTPRequestHandler):
                     o["name"] = v
                 elif kind == "tally":
                     o["tally"] = v
+                elif kind == "table":
+                    o["table"] = v
                 elif kind == "layers":
                     for li in (range(N_LAYERS) if o.get("me", 1) == 1 else range(ME_N_KEYERS[o["me"] - 1])):
                         _out_set(o, li, li in v)
@@ -3562,6 +4194,9 @@ class ControlHandler(BaseHTTPRequestHandler):
                 d["dsks"] = _dsks_doc()
                 # Sorties (0.23.53) : couches, tally, base du PVW — relu par _outputs_init.
                 d["outputs"] = _outputs_doc()
+                # Tables, liens, table de chaque sortie (0.23.77) — relus par _tables_links_init ;
+                # absents tant qu'il n'y en a pas (document inchangé).
+                d.update(_links_doc())
                 # M/E (0.23.75) : M/E 1 = son LIÉ ; M/E k = keyers, préréglage, LIÉ, durée de l'AUTO —
                 # même document, relu par _me_saved. Absent d'un mélangeur à 1 M/E (document inchangé).
                 if N_MES > 1:
@@ -3601,6 +4236,9 @@ class ControlHandler(BaseHTTPRequestHandler):
             # Le résumé porte le volet entier (≈ 600 octets) : la liste de la bibliothèque dessine
             # ses vignettes sans relire chaque sauvegarde.
             self._reply(200, {{"kind": LIBRARY_KIND, "payload": payload, "summary": {{"composite": payload}}}})
+        elif self.path == "/links":
+            # Liens et tables (0.23.77) : documents + listes vivantes des actions de macro et de ⚙.
+            self._reply(200, _links_options())
         elif self.path == "/me/sources":
             # Live options of the macro actions (0.23.76): the programs of the M/Es usable as a source
             # (re-entry, "me<k>" — none on a 1-M/E mixer) and the M/E numbers of this mixer.
@@ -3623,6 +4261,21 @@ class ControlHandler(BaseHTTPRequestHandler):
         alias = _me_alias(self.path, body)
         if alias is not None:
             self.path, body = alias
+        if self.path == "/tables":
+            self._tables_post(body)
+            return
+        if self.path == "/links":
+            self._links_post(body)
+            return
+        if isinstance(body, dict) and body.get("table") not in (None, "") and _thru_path(self.path):
+            # « au travers d'une table » (0.23.77) : la source demandée passe par la table d'abord
+            nb, why = _thru_table(self.path, body)
+            if why == "held":
+                self._reply(200, {{"ok": True, "noop": True, "held": True}}); return
+            if nb is None:
+                self._reply(409, {{"error": "table inconnue", "code": "table_unknown",
+                                  "params": {{"table": str(body.get("table"))}}}}); return
+            body = nb
         if self.path.startswith("/dsk/"):
             self._dsk_post(body)
             return
@@ -3645,6 +4298,161 @@ class ControlHandler(BaseHTTPRequestHandler):
             me = group[0]
         with _me_ctx(me):
             self._do_POST_routes(body)
+
+    def _tables_post(self, body):
+        """POST /tables (0.23.77) — named substitution tables, HOT, persisted (control.persist):
+          {{"name": "ISO", "missing": "same|hold|black", "rows": [{{"src": 0, "dst": 4}}, …]}}   creates
+          {{"table": id|name, "name"?, "missing"?, "rows"?}}                                 replaces those fields
+          {{"table": id|name, "src": s, "dst": d}}  (or "row": {{src, dst}})                    one row; dst null = removed
+          {{"remove": id|name}}                                                               deletes (409 table_in_use)
+        Sources: an input (from 0), "me<k>", "black" (replacement only). All or nothing: a field
+        refused -> 400 that names it, nothing applied."""
+        with state_lock:
+            tabs = state["tables"]
+            if "remove" in body:
+                t = _tbl_find(body.get("remove"))
+                if t is None:
+                    self._reply(404, {{"error": "table inconnue", "code": "table_unknown",
+                                      "params": {{"table": str(body.get("remove"))}}}}); return
+                users = (["link %d" % L["id"] for L in state["links"] if L["table"] == t["id"]]
+                         + ["output %s" % o["name"] for o in OUTPUTS if o.get("table") == t["id"]])
+                if users:
+                    self._reply(409, {{"error": "table utilisée", "code": "table_in_use",
+                                      "params": {{"table": t["name"], "users": ", ".join(users)}}}}); return
+                state["tables"] = [x for x in tabs if x is not t]
+                name = t["name"]
+                out = [_tbl_pub(x) for x in state["tables"]]
+                log("mixer: table %r removed" % name, "info")
+                self._reply(200, {{"ok": True, "tables": out}}); return
+            if "table" in body:
+                t = _tbl_find(body.get("table"))
+                if t is None:
+                    self._reply(404, {{"error": "table inconnue", "code": "table_unknown",
+                                      "params": {{"table": str(body.get("table"))}}}}); return
+                doc = _tbl_pub(t)
+                row = body.get("row") if isinstance(body.get("row"), dict) else (
+                    dict(src=body.get("src"), dst=body.get("dst")) if "src" in body else None)
+                if row is not None:
+                    sa = _parse_src(row.get("src"))
+                    if sa is None or sa == SRC_BLACK:
+                        self._reply(400, {{"error": "valeur refusée : src", "rejected": ["src"]}}); return
+                    keep = [r for r in doc["rows"] if _parse_src(r["src"]) != sa]
+                    if row.get("dst") not in (None, ""):
+                        keep.append(dict(src=row.get("src"), dst=row.get("dst")))
+                    doc["rows"] = keep
+                for f in ("name", "missing", "rows"):
+                    if f in body:
+                        doc[f] = body[f]
+                tid = t["id"]
+            else:
+                if len(tabs) >= MAX_TABLES:
+                    self._reply(409, {{"error": "trop de tables", "code": "table_full",
+                                      "params": {{"max": MAX_TABLES}}}}); return
+                doc = dict(body)
+                tid = next(n for n in range(1, MAX_TABLES + 1) if not any(x["id"] == n for x in tabs))
+            nt, bad = _tbl_norm(doc, tid)
+            if nt is None:
+                self._reply(400, {{"error": "valeur refusée : " + ", ".join(bad), "rejected": bad}}); return
+            if any(x["id"] != tid and x["name"].lower() == nt["name"].lower() for x in tabs):
+                self._reply(409, {{"error": "nom déjà pris", "code": "table_name_taken",
+                                  "params": {{"name": nt["name"]}}}}); return
+            state["tables"] = [nt if x["id"] == tid else x for x in tabs] + ([] if any(x["id"] == tid for x in tabs) else [nt])
+            for L in state["links"]:
+                if L["table"] == tid:
+                    _link_seen.pop(L["id"], None)      # a changed table re-aligns its followers
+            pub = _tbl_pub(nt)
+            out = [_tbl_pub(x) for x in state["tables"]]
+        log("mixer: table %d %r -> %d row(s), missing %s" % (tid, pub["name"], len(pub["rows"]), pub["missing"]), "info")
+        self._reply(200, {{"ok": True, "table": pub, "tables": out}})
+
+    def _links_post(self, body):
+        """POST /links (0.23.77) — bus links, HOT, persisted (control.persist):
+          {{"leader": "me1.pgm", "follower": "me2.pgm", "table"?: id|name|null, "auto"?: "cut_at_end"|
+           "same_transition", "on"?: bool}}                                    creates
+          {{"link": n, …the same fields}}                                        changes them
+          {{"link": n, "on": bool}}   ({{"link": n}} alone: toggles)               switches it on / off (button LIEN)
+          {{"link": n, "table": id|name|null}}                                   changes its table
+          {{"idx": i, "on" | "table": …}}                                        the same, by position (macro tree)
+          {{"remove": n}}                                                         deletes
+        Refused, nothing applied: unknown bus (400 leader/follower), a bus on itself (400 link_self),
+        a follower that already has a leader (409 link_follower_taken), a loop (409 link_cycle, the
+        loop named), an unknown table (409 table_unknown). Switching a link on re-aligns its follower."""
+        with state_lock:
+            links = list(state["links"])
+            if "remove" in body:
+                try:
+                    n = int(body.get("remove"))
+                except (TypeError, ValueError):
+                    n = None
+                if not any(L["id"] == n for L in links):
+                    self._reply(404, {{"error": "lien inconnu", "code": "link_unknown",
+                                      "params": {{"link": str(body.get("remove"))}}}}); return
+                _links_set([L for L in links if L["id"] != n])
+                _link_seen.pop(n, None)
+                out = [_link_pub(L) for L in state["links"]]
+                log("mixer: link %d removed" % n, "info")
+                self._reply(200, {{"ok": True, "links": out}}); return
+            cur = None
+            if "link" in body or "idx" in body:
+                try:
+                    if "link" in body:
+                        n = int(body.get("link"))
+                        cur = next((L for L in links if L["id"] == n), None)
+                    else:
+                        i = int(body.get("idx"))
+                        cur = links[i] if 0 <= i < len(links) else None
+                except (TypeError, ValueError):
+                    cur = None
+                if cur is None:
+                    self._reply(404, {{"error": "lien inconnu", "code": "link_unknown",
+                                      "params": {{"link": str(body.get("link", body.get("idx")))}}}}); return
+                if not any(f in body for f in ("on", "table", "leader", "follower", "auto")):
+                    body = dict(body, on=not cur["on"])          # {{"link": n}} alone: toggle
+                doc = dict(_link_pub(cur), table=cur["table"])
+                for f in ("leader", "follower", "auto", "on"):
+                    if f in body:
+                        doc[f] = body[f]
+                if "table" in body:
+                    doc["table"] = body.get("table")
+                lid = cur["id"]
+            else:
+                if len(links) >= MAX_LINKS:
+                    self._reply(409, {{"error": "trop de liens", "code": "link_full",
+                                      "params": {{"max": MAX_LINKS}}}}); return
+                doc = dict(body)
+                doc.pop("id", None)
+                lid = None
+            others = [L for L in links if cur is None or L["id"] != cur["id"]]
+            L, err = _link_build(doc, lid, others)
+            if L is None:
+                if err in ("leader", "follower", "auto"):
+                    self._reply(400, {{"error": "valeur refusée : " + err, "rejected": [err]}}); return
+                if err == "link_self":
+                    self._reply(400, {{"error": "un bus ne se suit pas lui-même", "code": "link_self"}}); return
+                code = 409
+                params = dict()
+                if err == "link_follower_taken":
+                    params = dict(follower=str(doc.get("follower")),
+                                  link=next((x["id"] for x in others if x["follower"] == _bus_parse(doc.get("follower"))["id"]), None))
+                elif err == "table_unknown":
+                    params = dict(table=str(doc.get("table")))
+                elif err == "link_full":
+                    params = dict(max=MAX_LINKS)
+                self._reply(code, {{"error": err, "code": err, "params": params}}); return
+            new = [L if cur is not None and x["id"] == cur["id"] else x for x in links] + ([] if cur is not None else [L])
+            cyc = _links_set(new)
+            if cyc:
+                self._reply(409, {{"error": "link_cycle", "code": "link_cycle",
+                                  "params": {{"cycle": " → ".join(cyc)}},
+                                  "message": "link refused: it would close the loop " + " → ".join(cyc)}}); return
+            if L["on"] and (cur is None or not cur["on"] or cur["leader"] != L["leader"] or cur["table"] != L["table"]
+                            or cur["follower"] != L["follower"]):
+                _link_seen.pop(L["id"], None)          # (re)activated or re-pointed: the follower aligns
+            pub = _link_pub(L)
+            out = [_link_pub(x) for x in state["links"]]
+        log("mixer: link %d %s -> %s (table %s, %s) %s" % (pub["id"], pub["leader"], pub["follower"], pub["table"],
+                                                         pub["auto"], "on" if pub["on"] else "off"), "info")
+        self._reply(200, {{"ok": True, "link": pub, "links": out}})
 
     def _me_linked_post(self, body):
         """POST /me/linked {{me, linked}} (0.23.75) — LINKED flag of an M/E (bascule sans `linked`) :
@@ -4636,6 +5444,8 @@ def ensure_input(idx):
     """Renvoie le bobimxl.Reader pour l'input idx, en (ré-)ouvrant si le nom de flux a changé
     OU si son producteur a été recréé sous le même nom (cf. _input_decroche).
     Renvoie None si le slot n'est pas câblé ou le flux est indisponible."""
+    if not 0 <= idx < N_INPUTS:
+        return None                    # black (SRC_BLACK) or an M/E program: never an input
     with state_lock:
         wanted = state["inputs"][idx]
     cur = input_handles[idx]   # (reader, name) ou None
@@ -4826,11 +5636,15 @@ _LT_COLS = ("elapsed", "cpu", "wait", "lost", "runq", "wake", "native") + _LT_SE
 # Per-M/E section (0.23.75, 2 M/Es or more): wall time of each M/E's band work on the PGM loop
 # (its background, layers and copies, kernels included, input waits excluded) — `mes_ms`.
 _LT_ME = tuple("me%d" % k for k in range(1, N_MES + 1)) if N_MES > 1 else ()
-_LT_COLS = _LT_COLS + _LT_ME
+# Output tables (0.23.77): wall time of the virtual M/Es (outputs recomposed through a table) —
+# `tables_ms`, published once a table has changed an image.
+_LT_TBL = ("tables",)
+_LT_COLS = _LT_COLS + _LT_ME + _LT_TBL
+_lt_tables_seen = [False]
 _LT_TID = threading.main_thread().ident     # la boucle vidéo tourne sur le fil principal
 _lt_ring = np.zeros((len(_LT_COLS), _LT_N), dtype=np.float32)
 _lt_pos = [0, 0]                            # prochaine case, trames enregistrées depuis le départ
-_lt_acc = dict((k, 0) for k in ("wait", "native", "wake") + _LT_SECTIONS + _LT_ME)
+_lt_acc = dict((k, 0) for k in ("wait", "native", "wake") + _LT_SECTIONS + _LT_ME + _LT_TBL)
 _lt_stack = []                              # sections ouvertes : [début ns, ns des enfants]
 _lt_over = [0, 0]                           # trames dont elapsed > période ; créneaux sautés
 # DEADLINE WITNESS (P1, 2026-11-23): the common block read by the orchestrator. A PGM frame is
@@ -4949,7 +5763,7 @@ def _lt_end(t):
     el = w1 - t[0]; cpu = c1 - t[1]; wt = _lt_acc["wait"]
     rq = (q1 - t[2]) if (q1 is not None and t[2] is not None) else 0
     row = [el, cpu, wt, el - cpu - wt, rq, _lt_acc["wake"], _lt_acc["native"]] + [_lt_acc[s] for s in _LT_SECTIONS]
-    row += [_lt_acc[s] for s in _LT_ME]
+    row += [_lt_acc[s] for s in _LT_ME] + [_lt_acc["tables"]]
     i = _lt_pos[0]
     _lt_ring[:, i] = [v / 1e6 for v in row]
     _lt_pos[0] = (i + 1) % _LT_N
@@ -4993,6 +5807,7 @@ def _lt_report(force=False):
         ms=dict((c, _lt_pct(cols[c])) for c in _LT_COLS[:7]),
         sections_ms=dict((s, _lt_pct(cols[s])) for s in _LT_SECTIONS),
         **(dict(mes_ms=dict((s, _lt_pct(cols[s])) for s in _LT_ME)) if _LT_ME else dict()),
+        **(dict(tables_ms=_lt_pct(cols["tables"])) if _lt_tables_seen[0] else dict()),
         overruns_window=int(np.count_nonzero(cols["elapsed"] > 1000.0 / FPS)),
         overruns=int(_lt_over[0]), skipped_slots=int(_lt_over[1]),
         threads=_mvk_teams(),
@@ -7567,7 +8382,7 @@ def _me_bgd_of(pgm, manual, trans, manual_preset, trans_preset, now=None):
     return d
 
 
-def _me_latch(k):
+def _me_latch(k, now=None):
     """Frame latch of M/E k >= 2 (appelant sous state_lock, dans le même verrou que la M/E 1) —
     the very steps of the loop for M/E 1: end of a finished transition, end of keyer AUTOs,
     keyers frozen with their alpha, future state for the PVW, live wipe softness."""
@@ -7575,7 +8390,7 @@ def _me_latch(k):
         trans = M["transition"]
         manual = M["manual_mix"]
         if trans is not None:
-            elapsed_ms = (time.time() - trans["start"]) * 1000.0
+            elapsed_ms = ((time.time() if now is None else now) - trans["start"]) * 1000.0
             if elapsed_ms >= trans["duration_ms"]:
                 if trans.get("bgd"):
                     M["pgm"] = trans["bgd"]["to_idx"]
@@ -7601,7 +8416,7 @@ def _me_vis(L, kset, outs_k, mode):
     """[(rank, latched layer)] visible for M/E L this frame: opacity > 0 and inside the frame,
     and — `mode` "out": on one of its outputs `outs_k`; "src": that, or one of its OWN keyers (its
     program is a re-entry source: BGD + every keyer, never a DSK); "all": any (its PVW)."""
-    nk = ME_N_KEYERS[L["k"] - 1]
+    nk = ME_N_KEYERS[L.get("base", L["k"]) - 1]      # virtual M/E (output table): its M/E's keyers
     res = []
     for pos, ks in enumerate(kset or ()):
         li = ks.get("_i", pos)
@@ -7631,7 +8446,7 @@ def _me_frame_plan(Ls, outs):
     the frame (cf. _pvw_frame, `vwait`)."""
     byk = dict((L["k"], L) for L in Ls)
     outs_by = dict((k, [t for t, o in enumerate(outs) if o.get("me", 1) == k]) for k in byk)
-    pvw_on = dict((k, (HAS_PVW if k == 1 else bool(_me_state(k)["pvw_on"]))) for k in byk)
+    pvw_on = dict((k, (HAS_PVW if k == 1 else (k <= MAX_MES and bool(_me_state(k)["pvw_on"])))) for k in byk)
     vs = lambda srcs: set(v - ME_SRC_BASE for v in srcs if _is_me_src(v) and (v - ME_SRC_BASE) in byk)   # noqa: E731
     need = set()
     active = set(k for k in byk if outs_by[k] or pvw_on[k])
@@ -7700,7 +8515,7 @@ def _tally_multi(Ls, outs, plan=None):
         return on
     prog = dict()
     for k, L in byk.items():
-        nk = ME_N_KEYERS[k - 1]
+        nk = ME_N_KEYERS[L.get("base", k) - 1]        # a virtual M/E (output table): its M/E's keyers
         s_ = bgd(L)
         vis([ks for pos, ks in enumerate(L["keyers"]) if ks.get("_i", pos) < nk], s_)
         prog[k] = s_
@@ -7714,7 +8529,7 @@ def _tally_multi(Ls, outs, plan=None):
                     continue
                 via.add(k)
                 out |= unroll(prog[k], via, seen + (k,))
-            else:
+            elif v != SRC_BLACK:         # black (0.23.77) is no source
                 out.add(v)
         return out
     per = dict()
@@ -7734,8 +8549,13 @@ def _tally_multi(Ls, outs, plan=None):
             union |= u
             on_air |= via
             on_air.add(me)
+    if any(k > MAX_MES for k in byk):
+        # Virtual M/Es (0.23.77, output tables) stand for their M/E in the per-M/E state.
+        on_air = set(byk[x].get("base", x) if x in byk else x for x in on_air)
     mes = dict()
     for k, L in byk.items():
+        if k > MAX_MES:
+            continue
         pv = set([int(L["pvw_bgd"])])
         vis(L["pvw_keyers"], pv)
         mes[str(k)] = dict(pgm=sorted(unroll(prog[k], set(), (k,))), pvw=sorted(unroll(pv, set(), (k,))),
@@ -7896,7 +8716,8 @@ def _slice_frame_multi(grid, Ls, outs, ts_in_per_slot, plan=None):
         mode = (L["preset"].get("mode", "dissolve") if L["preset"] else "dissolve")
         wm = None
         if L["active"] and mode == "wipe":
-            wm = _preset_masks(L["alpha"], L["preset"], owner=("bgd" if k == 1 else ("bgd", k)))
+            _kb = L.get("base", k)          # a virtual M/E shares its M/E's mask (same alpha, same preset)
+            wm = _preset_masks(L["alpha"], L["preset"], owner=("bgd" if _kb == 1 else ("bgd", _kb)))
         if L["active"]:
             A = SRC(L["from_idx"]); B = SRC(L["to_idx"])
             bgs[k] = dict(A=A, B=B, blend=(A is not None and B is not None),
@@ -7962,7 +8783,7 @@ def _slice_frame_multi(grid, Ls, outs, ts_in_per_slot, plan=None):
         T = [OP[t] for t in outs_by[k]]
         seqs = [[j for j, kl in enumerate(kls[k]) if _out_has(outs[t], kl["li"], kl["k"])] for t in outs_by[k]]
         if k in need:
-            nk = ME_N_KEYERS[k - 1]
+            nk = ME_N_KEYERS[byk[k].get("base", k) - 1]
             T.append(scr[k])
             seqs.append([j for j, kl in enumerate(kls[k]) if kl["li"] < nk])
         tpl[k] = T
@@ -8060,7 +8881,10 @@ def _slice_frame_multi(grid, Ls, outs, ts_in_per_slot, plan=None):
         _sl_count_grouping("pgm", n_coarse, n_fine)     # final stage
         if LT_ON and threading.get_ident() == _LT_TID:
             for k, ns_ in me_ns.items():
-                _lt_acc["me%d" % k] += max(0, ns_)
+                if k > MAX_MES:             # virtual M/Es: the cost of the output tables (0.23.77)
+                    _lt_acc["tables"] += max(0, ns_)
+                elif N_MES > 1:
+                    _lt_acc["me%d" % k] += max(0, ns_)
     if parts and PVW_MODE == "after":
         _pvw_after(pvw_job)
     late = dict()
@@ -8111,7 +8935,7 @@ def _whole_frame_multi(Ls, outs, ts_in_per_slot, plan=None):
         tgs = [outs[t] for t in outs_by[k]]
         seqs = [[j for j, (pos, ks) in enumerate(vis) if _out_has(o, ks.get("_i", pos), ks)] for o in tgs]
         if k in plan["need"]:
-            nk = ME_N_KEYERS[k - 1]
+            nk = ME_N_KEYERS[L.get("base", k) - 1]
             seqs.append([j for j, (pos, ks) in enumerate(vis) if ks.get("_i", pos) < nk])
         bufs = dict(); own = set(); kcache = dict()
         for op in _out_plan(seqs):
@@ -8131,8 +8955,8 @@ def _whole_frame_multi(Ls, outs, ts_in_per_slot, plan=None):
         if k in plan["need"]:
             b_ = bufs.get(len(tgs), bg)
             _ME_WHOLE[ME_SRC_BASE + k] = b_ if isinstance(b_, (bytes, bytearray)) else bytes(np.asarray(b_))
-        if LT_ON:
-            _lt_acc["me%d" % k] += time.perf_counter_ns() - t0_
+        if LT_ON and (k > MAX_MES or N_MES > 1):
+            _lt_acc["tables" if k > MAX_MES else "me%d" % k] += time.perf_counter_ns() - t0_
     delai_etage.observe(out_pgm, out_index, [])
     for t, o in enumerate(outs):
         _ecrire_sortie(_out_w(o), bufs_all.get(t, empty_frame), out_index)
@@ -8536,11 +9360,16 @@ while True:
 
     # Snapshot état + finalisation de transition si terminée
     with state_lock:
+        # ONE instant for the whole latch (0.23.77): every M/E ends its move against it, so a
+        # follower playing its leader's transition (link `same_transition`) ends on the same frame.
+        _lnow = time.time()
+        if state["links"]:
+            _links_latch(_lnow)        # links (0.23.77): followers latched with their leaders
         pgm = state["pgm"]; pvw = state["pvw"]
         trans = state["transition"]
         manual = state["manual_mix"]
         if trans is not None:
-            elapsed_ms = (time.time() - trans["start"]) * 1000.0
+            elapsed_ms = (_lnow - trans["start"]) * 1000.0
             if elapsed_ms >= trans["duration_ms"]:
                 if trans.get("bgd"):
                     state["pgm"] = trans["bgd"]["to_idx"]
@@ -8561,11 +9390,13 @@ while True:
         pvw_bgd, pvw_keyers = _pvw_future(pgm, pvw, manual, trans, keyers_now)
         # SORTIES (0.23.53) : leurs couches et leur tally, figés au même latch.
         outs_now = _latch_outputs()
+        # TABLES DE SORTIE (0.23.77) : figées au même latch (None : aucune, chemin de 0.23.76).
+        _otabs_now = _latch_out_tables()
         # Volet du fond : géométrie figée au départ, adoucissement VIVANT (lu sous le même verrou).
         manual_preset = _live_wipe_preset(manual.get("preset")) if manual is not None else None
         trans_preset  = _live_wipe_preset(trans.get("preset")) if trans is not None else None
         # M/E 2..4 (0.23.75) : figées dans le MÊME verrou — une prise liée part sur la même image.
-        mes_now = [_me_latch(_k) for _k in range(2, N_MES + 1)] if N_MES > 1 else None
+        mes_now = [_me_latch(_k, _lnow) for _k in range(2, N_MES + 1)] if N_MES > 1 else None
 
     # Capture ts_in par slot lu ce cycle (pour latence par câble)
     ts_in_per_slot = {{}}
@@ -8591,14 +9422,25 @@ while True:
     _tally_now = _tally_inputs(bgd_active, bgd_alpha, bgd_from_idx, bgd_to_idx, pgm,
                                keyers_now, pvw_bgd, pvw_keyers, outs_now)
     _me_all = _me_plan_now = None
-    if mes_now is not None:
+    if mes_now is not None or _otabs_now:
         # Plusieurs M/E (0.23.75) : la M/E 1 telle que la boucle vient de la figer, puis les autres ;
         # un seul plan de trame (ordre de calcul) pour le tally et la composition.
         _me_all = [dict(k=1, active=bgd_active, alpha=bgd_alpha, from_idx=bgd_from_idx, to_idx=bgd_to_idx,
                         preset=bgd_preset, pgm=pgm, pvw=pvw, keyers=keyers_now, pvw_bgd=pvw_bgd,
-                        pvw_keyers=pvw_keyers)] + mes_now
+                        pvw_keyers=pvw_keyers)] + (mes_now or [])
+        if _otabs_now:
+            # Tables de sortie (0.23.77) : M/E VIRTUELLES pour les sorties dont la table change l'image
+            # (chemin à plusieurs M/E, y compris pour un mélangeur à une seule M/E).
+            _me_all, outs_now = _vme_expand(_me_all, outs_now, _otabs_now)
+            if len(_me_all) > (N_MES if mes_now else 1):
+                _lt_tables_seen[0] = True
+            elif mes_now is None:
+                _me_all = None                 # 1 M/E, la table ne change rien : chemin de 0.23.76
+    if _me_all is not None:
         _me_plan_now = _me_frame_plan(_me_all, outs_now)
         _tally_now = _tally_multi(_me_all, outs_now, _me_plan_now)
+        if mes_now is None:
+            _tally_now.pop("mes", None)        # 1 M/E : le tally garde la forme de 0.23.76
 
     # ─ Cadence : genlock verrou sur l'entrée de RÉFÉRENCE (choix opérateur, FIXE), ou free-run ─
     # On émet 1 sortie par nouvelle trame de la réf (verrou 1:1, latence mini, pas de requantif). La

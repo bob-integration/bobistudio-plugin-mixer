@@ -419,3 +419,11 @@
 .mxw-sch .box-reentry { fill:var(--bg-elev); stroke:var(--accent); stroke-width:1.6; stroke-dasharray:6 3; }
 .mxw-sch .ln-reentry { stroke:var(--accent); fill:none; stroke-width:1.6; stroke-dasharray:6 3; }
 .mxw-sch .t-acc { fill:var(--accent); font-size:11px; font-weight:700; }
+/* Liens de bus et tables de substitution (0.23.77) : mise en page seule — les touches sont celles du
+ * catalogue (ctl-push--led pour la puce LIEN et l'état d'un lien, ctl-select, ctl-push--small). */
+.mx-bus-row > .mx-link-slot { flex:none; }
+.mx-bus-row > .mx-link-slot:empty { display:none; }
+.mx-link-chip { font-family:var(--font-mono); font-size:0.72em; letter-spacing:0.04em; white-space:nowrap; }
+.mx-lk-row { display:flex; flex-wrap:wrap; gap:6px; align-items:center; margin:4px 0; }
+.mx-lk-table { border:1px solid var(--border-soft); border-radius:4px; padding:6px 8px; margin:6px 0; }
+.mx-lk-outs { display:flex; flex-direction:column; gap:6px; }

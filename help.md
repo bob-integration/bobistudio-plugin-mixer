@@ -429,6 +429,35 @@ Dans un seul mélangeur, une M/E utilisée par une autre est calculée juste ava
 - Un keyer DVE dont la source est une autre M/E, et qui lit des lignes plus bas que la bande en cours (image réduite ou déplacée vers le haut), oblige à calculer cette M/E sur l'image entière avant lui. On reste sur la même image, mais le gain de cache est perdu sur ce chemin.
 - Le premier mélangeur d'une chaîne a son propre retard, qui dépend de son **mode de latence** : environ 23 ms en `fixed_1` (par défaut), environ 6 ms en `fastest`. Ce retard ne vient pas du chaînage.
 
+## Liens de bus et tables de substitution (0.23.77)
+
+Une **table** appartient au mélangeur et porte un nom (« ISO », « Anglais »…) : des lignes
+*source → remplaçante* (entrées, programmes « M/E k », noir), et ce qu'elle fait d'une source qu'elle ne
+liste pas : **même source**, **ne bouge pas** ou **noir**.
+
+Un **lien** relie un bus **meneur** à un bus **suiveur**, au travers d'une table (aucune = même source) :
+PGM, PVW, fill et key de chaque keyer et de chaque DSK. Le suiveur change **sur la même image** que le
+meneur. Un suiveur a un seul meneur ; les chaînes A → B → C sont permises ; une boucle est refusée à
+l'enregistrement. Un choix à la main sur le suiveur tient jusqu'au prochain changement du meneur. Pour un
+PGM qui suit un PGM, l'AUTO du meneur se règle par lien : **coupe à la fin**, ou **même transition**
+(même départ, même durée, même image de fin ; la T-barre aussi). Le key qui suit le fill est un lien comme
+un autre, avec une table de paires (« GFX 1 → GFX 1 K »).
+
+Une **sortie** peut porter une table : dans **son** image seulement, tout ce que la table liste est remplacé
+d'un coup — fond (les deux côtés d'une transition), fill et key des keyers et des DSK, et **dans les M/E
+ré-entrées** (la M/E est alors recomposée pour cette sortie). Le pupitre ne bouge pas. Le tally de la
+sortie compte les remplaçantes. Coût : une sortie dont la table change l'image est composée en plus
+(`loop_timing.tables_ms`) ; une table qui ne change rien ne coûte rien.
+
+Tout se règle dans **⚙ → Liens**, à chaud, et survit au redéploiement. En exploitation, la rangée d'un bus
+suiveur porte la puce **LIEN ← M/E 1** : un appui coupe ou rétablit le lien (rétabli, le suiveur se
+réaligne aussitôt).
+
+Macros : activer / couper un lien, changer sa table, modifier une ligne de table, table d'une sortie, et
+« au travers d'une table » sur PGM, PVW, fill de keyer ou de DSK (option `table`). États : `link.<n>.on`,
+`link.<n>.table`. Entre deux mélangeurs, un déclencheur « quand le PGM de A change » lance sur B « PGM au
+travers de la table ISO » : quelques dizaines de ms, pas la même image garantie.
+
 ## Diagnostic
 
 - `GET :8082/preview.png` renvoie une image fixe du PGM courant — utile pour vérifier l'état

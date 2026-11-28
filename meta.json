@@ -1,7 +1,14 @@
 {
-  "version": "0.23.76",
+  "version": "0.23.77",
   "date": "2026-11-28",
   "changes": {
+    "Liens de bus et tables de substitution (0.23.77)": [
+      "Tables nommées du mélangeur : lignes source → remplaçante (entrées, « M/E k », noir) et, par table, ce que donne une source absente sur un lien : même source, ne bouge pas, noir. POST /tables, à chaud, persisté.",
+      "Liens de bus (meneur → suiveur, table optionnelle) sur PGM, PVW, fill et key des keyers et des DSK : le suiveur change sur la même image (propagé au latch de la trame et à la fin de chaque requête) ; un suiveur a un seul meneur, chaînes permises, boucle refusée (409 link_cycle nommée) ; un choix à la main tient jusqu'au prochain changement du meneur ; AUTO et T-barre d'un PGM meneur par lien : coupe à la fin ou même transition (même départ, durée et préréglage). POST /links, à chaud, persisté.",
+      "Table de sortie : dans l'image de la sortie seulement, fond (deux côtés), keyers, DSK et M/E ré-entrées recomposés au travers de la table (M/E virtuelles) ; pupitre inchangé ; tally de la sortie = les remplaçantes ; coût publié (loop_timing.tables_ms). Sans table qui change une image : chemin et octets de 0.23.76.",
+      "Interface : ⚙ → Liens (tables, liens, table de chaque sortie) ; en exploitation, puce LIEN ← M/E k (catalogue, ctl-push--led) sur la rangée d'un bus suiveur.",
+      "Macros : link_on, link_toggle, link_table, table_row, output_table, et « au travers d'une table » (option table) sur PGM, PVW, fill de keyer et de DSK ; arbre de paramètres « Lien n » (actif, table, AUTO) ; états link.<n>.on / link.<n>.table ; listes vivantes GET /links."
+    ],
     "Plusieurs M/E dans un seul mélangeur, étape 2 : interface et assistant (0.23.76)": [
       "Écran d'exploitation : le pupitre complet (bus, keyers, T-barre, transition, panneau de réglages) vise UNE M/E, choisie par le poste ; les autres M/E, jusqu'à 2, sont des bancs compacts empilés dans l'ordre du signal (M/E 2 au-dessus, M/E 1 dessous, DSK global en bas) : bus PGM/PVW paginés avec leur propre SHIFT, transition suivante, keyers à l'antenne, LIÉ, AUTO (sa durée), CUT. Au-delà de 2 M/E : des onglets qui gardent l'état d'antenne de chaque M/E. Un mélangeur à 1 M/E garde son écran à l'octet près (garde sur empreinte de 0.23.75).",
       "Sources : les entrées puis « M/E k » des autres M/E (touche de ré-entrée du catalogue, ctl-bus--reentry) sur les bus et les rangées de keyers ; celle qui fermerait une boucle est grisée (aria-disabled), reste cliquable, et le refus du moteur (409 me_cycle) s'affiche avec la boucle. Sorties : la matrice montre celles de la M/E du pupitre (DSK sur la M/E 1 seulement) ; la forme choisit la M/E de chaque sortie.",

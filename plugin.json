@@ -13,9 +13,9 @@
     "mode": "mixer",
     "desc_i18n": "settings.js.skh_desc_mixer"
   },
-  "version": "0.23.76",
+  "version": "0.23.77",
   "requires": {"core_min": "0.9.14"},
-  "description": "Mélangeur N→PGM/CLEAN/PVW : N entrées (1-20), bus PGM (+ 1 à 4 keyers amont et 0 à 2 DSK aval, chacun dve/linear/luma/chroma/motif/page web), CLEAN, PVW, transitions (cut/dissolve/wipe). Piloté à chaud (page Traitements + pupitre ATEM). 1 à 4 M/E dans un même conteneur (`mes`), ré-entrée d'une M/E dans une autre, prise liée. Mode tranche MXL opt-in (slice_mode).",
+  "description": "Mélangeur N→PGM/CLEAN/PVW : N entrées (1-20), bus PGM (+ 1 à 4 keyers amont et 0 à 2 DSK aval, chacun dve/linear/luma/chroma/motif/page web), CLEAN, PVW, transitions (cut/dissolve/wipe). Piloté à chaud (page Traitements + pupitre ATEM). 1 à 4 M/E dans un même conteneur (`mes`), ré-entrée d'une M/E dans une autre, prise liée. Liens de bus (un bus en suit un autre au travers d'une table nommée) et tables de substitution par sortie. Mode tranche MXL opt-in (slice_mode).",
   "nav": {
     "section": "composition",
     "label": "Composition",
@@ -481,7 +481,9 @@
       "/me/4/keyer/chroma",
       "/me/4/keyer/pattern",
       "/me/4/keyer/rate",
-      "/me/4/keyer/web"
+      "/me/4/keyer/web",
+      "/tables",
+      "/links"
     ],
     "read_endpoints": [
       "/state",
@@ -496,7 +498,8 @@
       "/keyer/3/preview.png",
       "/keyer/4/preview.png",
       "/library/capture",
-      "/me/sources"
+      "/me/sources",
+      "/links"
     ],
     "persist": {
       "param": "delays",
@@ -589,7 +592,9 @@
         "/me/4/keyer/chroma",
         "/me/4/keyer/pattern",
         "/me/4/keyer/rate",
-        "/me/4/keyer/web"
+        "/me/4/keyer/web",
+        "/tables",
+        "/links"
       ]
     },
     "recall": {
@@ -2531,6 +2536,37 @@
             }
           }
         ]
+      },
+      {
+        "count_from": "n_links",
+        "path_prefix": "links",
+        "label": "Lien",
+        "id_prefix": "link",
+        "box_groups": [
+          {
+            "label": "Lien",
+            "endpoint": "/links",
+            "fields": {
+              "on": {
+                "label": "Actif (bouton LIEN)",
+                "type": "bool",
+                "default": true
+              },
+              "table": {
+                "label": "Table (vide = même source)",
+                "type": "enum",
+                "enum_caps": "links",
+                "default": ""
+              },
+              "auto": {
+                "label": "AUTO du meneur",
+                "type": "enum",
+                "enum_caps": "links",
+                "default": "cut_at_end"
+              }
+            }
+          }
+        ]
       }
     ]
   },
@@ -4055,6 +4091,292 @@
           ]
         }
       ]
+    },
+    {
+      "id": "link_on",
+      "label": "Lien de bus : activer / couper",
+      "endpoint": "/links",
+      "help": "Active ou coupe un lien (bouton LIEN du pupitre). Rétabli, le suiveur reprend aussitôt la source que la table donne pour son meneur. Persisté.",
+      "params": [
+        {
+          "key": "link",
+          "label": "Lien",
+          "type": "number",
+          "default": 1,
+          "options_endpoint": "/links",
+          "options_path": "links_items"
+        },
+        {
+          "key": "on",
+          "label": "Actif",
+          "type": "bool",
+          "default": true
+        }
+      ]
+    },
+    {
+      "id": "link_toggle",
+      "label": "Lien de bus : bascule",
+      "endpoint": "/links",
+      "help": "Inverse l'état du lien, comme le bouton LIEN.",
+      "params": [
+        {
+          "key": "link",
+          "label": "Lien",
+          "type": "number",
+          "default": 1,
+          "options_endpoint": "/links",
+          "options_path": "links_items"
+        }
+      ]
+    },
+    {
+      "id": "link_table",
+      "label": "Lien de bus : changer de table",
+      "endpoint": "/links",
+      "help": "Le lien passe par une autre table (vide = même source). Le suiveur se réaligne aussitôt. Persisté.",
+      "params": [
+        {
+          "key": "link",
+          "label": "Lien",
+          "type": "number",
+          "default": 1,
+          "options_endpoint": "/links",
+          "options_path": "links_items"
+        },
+        {
+          "key": "table",
+          "label": "Table",
+          "type": "text",
+          "default": "",
+          "options_endpoint": "/links",
+          "options_path": "tables_items"
+        }
+      ]
+    },
+    {
+      "id": "table_row",
+      "label": "Table : modifier une ligne",
+      "endpoint": "/tables",
+      "help": "Source → remplaçante dans une table du mélangeur ; remplaçante vide = ligne retirée. Les liens qui passent par cette table se réalignent. Persisté.",
+      "params": [
+        {
+          "key": "table",
+          "label": "Table",
+          "type": "text",
+          "default": "",
+          "options_endpoint": "/links",
+          "options_path": "tables_items"
+        },
+        {
+          "key": "src",
+          "label": "Source",
+          "type": "text",
+          "default": "0",
+          "options_endpoint": "/links",
+          "options_path": "sources"
+        },
+        {
+          "key": "dst",
+          "label": "Remplaçante (vide = retirer)",
+          "type": "text",
+          "default": "",
+          "options_endpoint": "/links",
+          "options_path": "sources"
+        }
+      ]
+    },
+    {
+      "id": "pgm_table",
+      "label": "PGM → source au travers d'une table",
+      "endpoint": "/pgm",
+      "help": "Coupe le PGM sur ce que la table donne pour la source choisie (une source absente suit la règle de la table : même source, ne bouge pas, noir). C'est ce qui lie deux mélangeurs par macro : « quand le PGM de A change, prendre au PGM de B au travers de la table ISO de B ».",
+      "params": [
+        {
+          "key": "input",
+          "label": "Source",
+          "type": "text",
+          "default": "0",
+          "options_endpoint": "/links",
+          "options_path": "sources"
+        },
+        {
+          "key": "table",
+          "label": "Table",
+          "type": "text",
+          "default": "",
+          "options_endpoint": "/links",
+          "options_path": "tables_items"
+        },
+        {
+          "key": "me",
+          "label": "M/E (1 par défaut)",
+          "type": "number",
+          "default": 1,
+          "min": 1,
+          "max": 4,
+          "options_endpoint": "/me/sources",
+          "options_path": "mes"
+        }
+      ]
+    },
+    {
+      "id": "pvw_table",
+      "label": "PVW → source au travers d'une table",
+      "endpoint": "/pvw",
+      "help": "Comme « PGM au travers d'une table », sur le PVW.",
+      "params": [
+        {
+          "key": "input",
+          "label": "Source",
+          "type": "text",
+          "default": "0",
+          "options_endpoint": "/links",
+          "options_path": "sources"
+        },
+        {
+          "key": "table",
+          "label": "Table",
+          "type": "text",
+          "default": "",
+          "options_endpoint": "/links",
+          "options_path": "tables_items"
+        },
+        {
+          "key": "me",
+          "label": "M/E (1 par défaut)",
+          "type": "number",
+          "default": 1,
+          "min": 1,
+          "max": 4,
+          "options_endpoint": "/me/sources",
+          "options_path": "mes"
+        }
+      ]
+    },
+    {
+      "id": "keyer_fill_table",
+      "label": "Keyer : fill au travers d'une table",
+      "endpoint": "/keyer/input",
+      "help": "Fill du keyer = ce que la table donne pour la source choisie.",
+      "params": [
+        {
+          "key": "keyer",
+          "label": "Keyer",
+          "type": "number",
+          "default": 1,
+          "options": [
+            {
+              "value": 1,
+              "label": "1"
+            },
+            {
+              "value": 2,
+              "label": "2"
+            },
+            {
+              "value": 3,
+              "label": "3"
+            },
+            {
+              "value": 4,
+              "label": "4"
+            }
+          ]
+        },
+        {
+          "key": "input",
+          "label": "Source",
+          "type": "text",
+          "default": "0",
+          "options_endpoint": "/links",
+          "options_path": "sources"
+        },
+        {
+          "key": "table",
+          "label": "Table",
+          "type": "text",
+          "default": "",
+          "options_endpoint": "/links",
+          "options_path": "tables_items"
+        },
+        {
+          "key": "me",
+          "label": "M/E (1 par défaut)",
+          "type": "number",
+          "default": 1,
+          "min": 1,
+          "max": 4,
+          "options_endpoint": "/me/sources",
+          "options_path": "mes"
+        }
+      ]
+    },
+    {
+      "id": "dsk_fill_table",
+      "label": "DSK : fill au travers d'une table",
+      "endpoint": "/dsk/input",
+      "help": "Fill du DSK = ce que la table donne pour la source choisie.",
+      "params": [
+        {
+          "key": "dsk",
+          "label": "DSK",
+          "type": "number",
+          "default": 1,
+          "options": [
+            {
+              "value": 1,
+              "label": "1"
+            },
+            {
+              "value": 2,
+              "label": "2"
+            }
+          ]
+        },
+        {
+          "key": "input",
+          "label": "Source",
+          "type": "text",
+          "default": "0",
+          "options_endpoint": "/links",
+          "options_path": "sources"
+        },
+        {
+          "key": "table",
+          "label": "Table",
+          "type": "text",
+          "default": "",
+          "options_endpoint": "/links",
+          "options_path": "tables_items"
+        }
+      ]
+    },
+    {
+      "id": "output_table",
+      "label": "Sortie : table de substitution",
+      "endpoint": "/outputs",
+      "help": "Dans l'image de cette sortie, tout ce que la table liste est remplacé (fond, keyers, DSK, et dans les M/E ré-entrées) ; le pupitre ne bouge pas. Vide = aucune. Persisté.",
+      "params": [
+        {
+          "key": "output",
+          "label": "Sortie",
+          "type": "number",
+          "default": 0,
+          "options_endpoint": "/state",
+          "options_path": "outputs",
+          "option_value": "id",
+          "option_label": "name"
+        },
+        {
+          "key": "table",
+          "label": "Table",
+          "type": "text",
+          "default": "",
+          "options_endpoint": "/links",
+          "options_path": "tables_items"
+        }
+      ]
     }
   ],
   "state": [
@@ -4407,6 +4729,118 @@
       "endpoint": "/state",
       "path": "me.4.linked",
       "type": "bool"
+    },
+    {
+      "id": "link1_on",
+      "label": "Lien 1 actif",
+      "endpoint": "/state",
+      "path": "link.1.on",
+      "type": "bool"
+    },
+    {
+      "id": "link1_table",
+      "label": "Lien 1 : table (nom)",
+      "endpoint": "/state",
+      "path": "link.1.table",
+      "type": "text"
+    },
+    {
+      "id": "link2_on",
+      "label": "Lien 2 actif",
+      "endpoint": "/state",
+      "path": "link.2.on",
+      "type": "bool"
+    },
+    {
+      "id": "link2_table",
+      "label": "Lien 2 : table (nom)",
+      "endpoint": "/state",
+      "path": "link.2.table",
+      "type": "text"
+    },
+    {
+      "id": "link3_on",
+      "label": "Lien 3 actif",
+      "endpoint": "/state",
+      "path": "link.3.on",
+      "type": "bool"
+    },
+    {
+      "id": "link3_table",
+      "label": "Lien 3 : table (nom)",
+      "endpoint": "/state",
+      "path": "link.3.table",
+      "type": "text"
+    },
+    {
+      "id": "link4_on",
+      "label": "Lien 4 actif",
+      "endpoint": "/state",
+      "path": "link.4.on",
+      "type": "bool"
+    },
+    {
+      "id": "link4_table",
+      "label": "Lien 4 : table (nom)",
+      "endpoint": "/state",
+      "path": "link.4.table",
+      "type": "text"
+    },
+    {
+      "id": "link5_on",
+      "label": "Lien 5 actif",
+      "endpoint": "/state",
+      "path": "link.5.on",
+      "type": "bool"
+    },
+    {
+      "id": "link5_table",
+      "label": "Lien 5 : table (nom)",
+      "endpoint": "/state",
+      "path": "link.5.table",
+      "type": "text"
+    },
+    {
+      "id": "link6_on",
+      "label": "Lien 6 actif",
+      "endpoint": "/state",
+      "path": "link.6.on",
+      "type": "bool"
+    },
+    {
+      "id": "link6_table",
+      "label": "Lien 6 : table (nom)",
+      "endpoint": "/state",
+      "path": "link.6.table",
+      "type": "text"
+    },
+    {
+      "id": "link7_on",
+      "label": "Lien 7 actif",
+      "endpoint": "/state",
+      "path": "link.7.on",
+      "type": "bool"
+    },
+    {
+      "id": "link7_table",
+      "label": "Lien 7 : table (nom)",
+      "endpoint": "/state",
+      "path": "link.7.table",
+      "type": "text"
+    },
+    {
+      "id": "link8_on",
+      "label": "Lien 8 actif",
+      "endpoint": "/state",
+      "path": "link.8.on",
+      "type": "bool"
+    },
+    {
+      "id": "link8_table",
+      "label": "Lien 8 : table (nom)",
+      "endpoint": "/state",
+      "path": "link.8.table",
+      "type": "text"
     }
   ],
   "_resources_mesure": "Cœurs DÉDIÉS (décision de Cyril, 2026-10-29) : le mélangeur ne doit plus partager le pool avec le transcodeur, les stills, le monitoring ou la passerelle — le 28/10, des cœurs gardés par des conteneurs détruits avaient réduit ce pool à 2 cœurs et le mélangeur était tombé à 22-32 i/s. Calibré sur mesure (banc dell-1 #1277, 0.23.48, 2026-10-29 vers 19h, 30 s de cgroup cpu.stat échantillonnées à la seconde, 1080p50 en mode tranche sous l'opérateur scripté de la campagne de nuit : coupes, AUTO, volets, keyers, 5-10 abonnés) : 1,86 cœur en moyenne, 2,09 en médiane, 2,53 au pire. Fils : boucle principale (PGM/CLEAN), fil PVW (0.23.40), 4 fils mvk, serveurs HTTP. Sur la Z8 (#227), keyer coupé : own 2,5-3,4 ms par image. 3 cœurs = ~1,6x la moyenne mesurée, de quoi payer les pointes et la gigue. À REMESURER avant de réduire (keyers, nombre d'entrées, volets bordés).",

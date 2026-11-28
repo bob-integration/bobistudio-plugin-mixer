@@ -297,7 +297,7 @@ window.MXLPlugins.mixer = (function () {
         const inputs=s.inputs||[], unw=T('plugin.mixer.unwired','non câblé'), BL={pgm:'BGD A',pvw:'BGD B'};
         const items=srcItems(s,meCur), loops=nMes>1?meLoopSet(meCur):null;
         const rows=['pgm','pvw'].map(bus=>{ const sel=bus==='pgm'?s.pgm:s.pvw;
-            return {id:'mx-bus-'+bus, bus, sel, selIdx:srcIdx(items,sel), tag:BL[bus], labelId:'mx-'+bus+'-label',
+            return {id:'mx-bus-'+bus, bus, sel, selIdx:srcIdx(items,sel), tag:BL[bus], labelId:'mx-'+bus+'-label', busId:`me${meCur}.${bus}`,
                 key:i=>{ const it=items[i];
                     if(it.me) return meKeyHtml(bus,it,sel===it.v,loops.has(it.me),bus==='pgm'?`__mx.clickPgm(${jsv(it.v)})`:`__mx.clickPvw(${jsv(it.v)})`);
                     return busKeyHtml(bus,i,sel===i,!!inputs[i],inputs[i]||unw,
@@ -306,6 +306,7 @@ window.MXLPlugins.mixer = (function () {
         keyers.forEach((k,i)=>{
             const p=rowPref(i), lin=k.type==='linear'&&!legacyEngine;
             const add=(field,tag)=>rows.push({id:`mx-kb-${i}-${field}`, bus:'dsk', sel:k[field], selIdx:srcIdx(items,k[field]), tag, labelId:`mx-kr-${i}-${field}`,
+                busId:`me${meCur}.k${i+1}.${field==='input'?'fill':'key'}`,
                 key:j=>{ const it=items[j], ex=` data-kr="${i}" data-field="${field}"`;
                     if(it.me) return meKeyHtml('dsk',it,k[field]===it.v,loops.has(it.me),`__mx.keyerRowPick(${i},'${field}',${jsv(it.v)})`,ex);
                     return busKeyHtml('dsk',j,k[field]===j,!!inputs[j],inputs[j]||unw,
@@ -332,7 +333,7 @@ window.MXLPlugins.mixer = (function () {
             esc(T('plugin.mixer.shift','SHIFT'))}<small>${range}</small></span></button>`;
     }
     function busRowHtml(row,n){
-        return `<div class="mx-bus-row"><span class="ctl-bus-lab ctl-bus-lab--tag" data-bus="${row.bus}" id="${row.labelId}">${esc(row.tag)}</span>
+        return `<div class="mx-bus-row"><span class="ctl-bus-lab ctl-bus-lab--tag" data-bus="${row.bus}" id="${row.labelId}">${esc(row.tag)}</span>${lkEngine?linkSlotHtml(row.busId):''}
             <div class="mx-bus-btns" id="${row.id}">${srcKeysHtml(row,n)}</div></div>`;
     }
     // Redessine les touches des rangées de sources (page, sélection, libellés) sans refaire la page —
@@ -431,7 +432,7 @@ window.MXLPlugins.mixer = (function () {
                     if(it.me) return meKeyHtml(bus,it,sel===it.v,loops.has(it.me),act,` data-me="${k}"`);
                     return busKeyHtml(bus,i,sel===i,!!inputs[i],inputs[i]||unw,
                         T('plugin.mixer.bus_input_aria','{bus} entrée #{i}').replace('{bus}','M/E '+k+' '+BL[bus]).replace('{i}', i),act,` data-me="${k}"`); }};
-            return `<div class="mx-bus-row"><span class="ctl-bus-lab ctl-bus-lab--tag" data-bus="${bus}" id="${row.labelId}">${esc(BL[bus])}</span>
+            return `<div class="mx-bus-row"><span class="ctl-bus-lab ctl-bus-lab--tag" data-bus="${bus}" id="${row.labelId}">${esc(BL[bus])}</span>${lkEngine?linkSlotHtml(`me${k}.${bus}`):''}
                 <div class="mx-bus-btns" id="${row.id}">${srcKeysHtml(row,n,mePages[k]||0)}</div></div>`;
         }).join('');
     }
@@ -510,6 +511,7 @@ window.MXLPlugins.mixer = (function () {
         dskEngine=Array.isArray(s.dsks); dsks=dskEngine?s.dsks.map(layerOf):[]; layers=keyers.concat(dsks);
         legacyEngine=!Array.isArray(s.keyers);
         outputsFromState(s);
+        linksFromState(s);
         frameRate=parseInt(s.frame_rate,10)||0;
         if(s.preset) preset=presetFromState(s.preset);   // AVANT le HTML : le sens (N/R) s'y dessine
         autoTypeOk=!!(s.caps&&Array.isArray(s.caps.keyer_auto_modes));
@@ -1138,7 +1140,8 @@ window.MXLPlugins.mixer = (function () {
             </div>
             ${sideTabsHtml()}
             <section class="mx-side-sec" data-sec="keyers" id="mx-side-keyer"${sideSecHidden('keyers')}>${sideKeyerHtml(s)}</section>
-            <section class="mx-side-sec" data-sec="outputs" id="mx-side-outputs"${sideSecHidden('outputs')}>${sideOutputsHtml(s)}</section>
+            <section class="mx-side-sec" data-sec="outputs" id="mx-side-outputs"${sideSecHidden('outputs')}>${sideOutputsHtml(s)}</section>${
+            lkEngine?`<section class="mx-side-sec" data-sec="links" id="mx-side-links"${sideSecHidden('links')}>${sideLinksHtml()}</section>`:''}
             <section class="mx-side-sec" data-sec="transitions"${sideSecHidden('transitions')}>
                 <span class="mx-preset-section-label">${esc(T('plugin.mixer.sec_transition','Transition'))}</span>
                 <div id="mx-wipe-soft" class="mx-wipe-controls" hidden><div class="mx-wknob" data-wf="softness"></div></div>
@@ -1183,8 +1186,9 @@ window.MXLPlugins.mixer = (function () {
     // ne fait plus défiler une pile. Les motifs de volet restent au bloc transition, pas ici.
     function sideSections(){
         const all=[['keyers',T('plugin.mixer.side_sec_keyers','Keyers')],['dsk',T('plugin.mixer.side_sec_dsk','DSK')],
-            ['outputs',T('plugin.mixer.side_sec_outputs','Sorties')],['transitions',T('plugin.mixer.side_sec_transitions','Transitions')],
-            ['tally',T('plugin.mixer.side_sec_tally','Tally')]];
+            ['outputs',T('plugin.mixer.side_sec_outputs','Sorties')]].concat(lkEngine?[['links',T('plugin.mixer.side_sec_links','Liens')]]:[],
+            [['transitions',T('plugin.mixer.side_sec_transitions','Transitions')],
+            ['tally',T('plugin.mixer.side_sec_tally','Tally')]]);
         // Moteur à DSK (0.23.52) sans DSK déployé : pas de rubrique DSK.
         const lst=(dskEngine&&!dsks.length)?all.filter(x=>x[0]!=='dsk'):all;
         return keyers.length?lst:lst.filter(x=>x[0]!=='keyers'&&(x[0]!=='outputs'||outs));
@@ -1246,6 +1250,202 @@ window.MXLPlugins.mixer = (function () {
             <p class="meta">${esc(T('plugin.mixer.out_help','Le PGM porte tous les keyers à l\'antenne ; la sortie CLEAN, seulement ceux allumés ici.'))}</p>
             <table class="mx-xp-table"><thead><tr><th scope="col">${esc(T('plugin.mixer.side_keyer','Keyer'))}</th>${th}</tr></thead><tbody>${rows}</tbody></table>`;
     }
+    // ─── LIENS DE BUS ET TABLES DE SUBSTITUTION (0.23.77, décisions de Cyril du 28/11) ─────────────
+    // Tout se règle ICI, au ⚙ (rubrique « Liens »), à chaud : les TABLES nommées (source → remplaçante,
+    // et que faire d'une source absente : même source / ne bouge pas / noir), les LIENS (meneur →
+    // suiveur, table, AUTO du meneur : coupe à la fin ou même transition, actif) et la TABLE DE CHAQUE
+    // SORTIE. En exploitation, seulement la puce LIEN sur la rangée d'un bus suiveur (linkChipHtml).
+    // Brouillons : une table s'édite en local (lkDrafts[id]) et part entière à « Enregistrer » ; un lien
+    // part à chaque changement. Moteur sans liens (avant 0.23.77) : pas de rubrique.
+    let lkTables=[], lkLinks=[], lkBuses=[], lkMissing=['same','hold','black'], lkAutos=['cut_at_end','same_transition'],
+        lkSigLast='', lkDrafts={}, lkNew=null, lkEngine=false, lkMaxT=16, lkMaxL=32, lkRowsMax=64, lkNameMax=32;
+    function linksFromState(s){
+        lkEngine=Array.isArray(s&&s.links);
+        lkTables=lkEngine&&Array.isArray(s.tables)?s.tables:[];
+        lkLinks=lkEngine?s.links:[];
+        const c=(s&&s.caps)||{};
+        lkBuses=Array.isArray(c.buses)?c.buses:[];
+        if(Array.isArray(c.table_missing)) lkMissing=c.table_missing;
+        if(Array.isArray(c.link_auto)) lkAutos=c.link_auto;
+        lkMaxT=c.max_tables||16; lkMaxL=c.max_links||32;
+        lkSigLast=lkSig(s);
+    }
+    function lkSig(s){ return JSON.stringify([s&&s.tables||null, s&&s.links||null, ((s&&s.outputs)||[]).map(o=>[o.id,o.table_id||null])]); }
+    // Libellé court d'un bus : « M/E 2 PGM », « K1 FILL » (M/E du pupitre seule), « DSK 1 KEY ».
+    function busLabel(b){
+        const m=/^me(\d)\.(pgm|pvw)$/.exec(b||''), k=/^me(\d)\.k(\d)\.(fill|key)$/.exec(b||''), d=/^dsk(\d)\.(fill|key)$/.exec(b||'');
+        const me=n=>nMes>1?'M/E '+n+' ':'';
+        if(m) return (me(m[1])+m[2].toUpperCase()).trim()||m[2].toUpperCase();
+        if(k) return me(k[1])+'K'+k[2]+' '+k[3].toUpperCase();
+        if(d) return 'DSK '+d[1]+' '+d[2].toUpperCase();
+        return String(b||'—');
+    }
+    // Côté meneur de la puce : la M/E seule quand c'est le même bus d'une autre M/E (« LIEN ← M/E 1 »).
+    function lkLeaderShort(L){
+        const a=/^me(\d)\.(.+)$/.exec(L.leader||''), b=/^me(\d)\.(.+)$/.exec(L.follower||'');
+        if(a&&b&&a[2]===b[2]&&a[1]!==b[1]) return 'M/E '+a[1];
+        return busLabel(L.leader);
+    }
+    function lkSrcName(v){
+        if(v==='black') return T('plugin.mixer.lk_black','NOIR');
+        if(meOf(v)) return 'M/E '+meOf(v);
+        const ins=(state&&state.inputs)||[];
+        return Number.isInteger(v)?('#'+(v+1)+(ins[v]?' '+ins[v]:'')):'—';
+    }
+    function lkSrcOpts(sel,black){
+        const n=busN(state), out=[];
+        for(let i=0;i<n;i++) out.push([i,lkSrcName(i)]);
+        for(let k=1;k<=nMes;k++) if(nMes>1) out.push(['me'+k,'M/E '+k]);
+        if(black) out.push(['black',lkSrcName('black')]);
+        return out.map(([v,l])=>`<option value="${esc(String(v))}"${String(v)===String(sel)?' selected':''}>${esc(l)}</option>`).join('');
+    }
+    function lkVal(v){ return /^-?\d+$/.test(String(v))?parseInt(v,10):String(v); }
+    function lkMissLabel(m){ return T('plugin.mixer.lk_missing_'+m,{same:'même source',hold:'ne bouge pas',black:'noir'}[m]||m); }
+    function lkAutoLabel(a){ return T('plugin.mixer.lk_auto_'+a,{cut_at_end:'coupe à la fin',same_transition:'même transition'}[a]||a); }
+    function lkTableOpts(sel){
+        return `<option value=""${sel==null?' selected':''}>${esc(T('plugin.mixer.lk_table_none','aucune (même source)'))}</option>`
+            +lkTables.map(t=>`<option value="${t.id}"${t.id===sel?' selected':''}>${esc(t.name)}</option>`).join('');
+    }
+    function lkBusOpts(sel){ return lkBuses.map(b=>`<option value="${esc(b)}"${b===sel?' selected':''}>${esc(busLabel(b))}</option>`).join(''); }
+    function lkDraft(id){
+        if(!lkDrafts[id]){
+            const t=lkTables.find(x=>x.id===id);
+            lkDrafts[id]=t?{name:t.name, missing:t.missing, rows:t.rows.map(r=>({src:r.src, dst:r.dst}))}:{name:'', missing:'same', rows:[]};
+        }
+        return lkDrafts[id];
+    }
+    function lkTableHtml(id){
+        const d=lkDraft(id), isNew=id==='new', users=isNew?[]:lkLinks.filter(L=>L.table_id===id).map(L=>busLabel(L.follower))
+            .concat((outs||[]).filter(o=>o.table_id===id).map(o=>o.name));
+        const rows=d.rows.map((r,n)=>`<div class="mx-lk-row">
+                <select class="ctl-select" onchange="__mx.lkRowSet('${id}',${n},'src',this.value)" aria-label="${esc(T('plugin.mixer.lk_src','Source'))}">${lkSrcOpts(r.src,false)}</select>
+                <span class="meta" aria-hidden="true">→</span>
+                <select class="ctl-select" onchange="__mx.lkRowSet('${id}',${n},'dst',this.value)" aria-label="${esc(T('plugin.mixer.lk_dst','Remplaçante'))}">${lkSrcOpts(r.dst,true)}</select>
+                <button type="button" class="ctl-push ctl-push--small" onclick="__mx.lkRowDel('${id}',${n})" aria-label="${esc(T('plugin.mixer.lk_row_del','Retirer la ligne'))}">✕</button>
+            </div>`).join('');
+        return `<div class="mx-lk-table" data-lk-table="${id}">
+            <div class="mx-lk-row">
+                <input type="text" maxlength="${lkNameMax}" value="${esc(d.name)}" placeholder="${esc(T('plugin.mixer.lk_table_name','Nom de la table'))}"
+                    oninput="__mx.lkTblField('${id}','name',this.value)" aria-label="${esc(T('plugin.mixer.lk_table_name','Nom de la table'))}">
+                <label class="mx-k-field"><span class="ctl-knob-name">${esc(T('plugin.mixer.lk_missing','Source absente'))}</span>
+                    <select class="ctl-select" onchange="__mx.lkTblField('${id}','missing',this.value)">${
+                    lkMissing.map(m=>`<option value="${m}"${m===d.missing?' selected':''}>${esc(lkMissLabel(m))}</option>`).join('')}</select></label>
+            </div>
+            ${rows||`<p class="meta">${esc(T('plugin.mixer.lk_rows_none','Aucune ligne.'))}</p>`}
+            ${users.length?`<p class="meta">${esc(T('plugin.mixer.lk_table_users','Utilisée par : {u}').replace('{u}',users.join(', ')))}</p>`:''}
+            <div class="mx-out-actions">
+                <button type="button" class="ctl-push ctl-push--small"${d.rows.length>=lkRowsMax?' disabled':''} onclick="__mx.lkRowAdd('${id}')">${esc(T('plugin.mixer.lk_row_add','Ajouter une ligne'))}</button>
+                <button type="button" class="ctl-push ctl-push--small" onclick="__mx.lkTblSave('${id}')">${esc(T('plugin.mixer.lk_save','Enregistrer'))}</button>
+                ${isNew?`<button type="button" class="ctl-push ctl-push--small" onclick="__mx.lkTblCancel('new')">${esc(T('plugin.mixer.out_cancel','Annuler'))}</button>`
+                    :`<button type="button" class="ctl-push ctl-push--small ctl-push--danger" onclick="__mx.lkTblDel(${id})">${esc(T('plugin.mixer.lk_table_del','Supprimer la table'))}</button>`}
+            </div></div>`;
+    }
+    function lkLinkHtml(L){
+        const pp=/\.pgm$/.test(L.leader)&&/\.pgm$/.test(L.follower);
+        return `<div class="mx-lk-row mx-lk-link" data-lk-link="${L.id}">
+            <select class="ctl-select" onchange="__mx.lkLinkField(${L.id},'leader',this.value)" aria-label="${esc(T('plugin.mixer.lk_leader','Meneur'))}">${lkBusOpts(L.leader)}</select>
+            <span class="meta" aria-hidden="true">→</span>
+            <select class="ctl-select" onchange="__mx.lkLinkField(${L.id},'follower',this.value)" aria-label="${esc(T('plugin.mixer.lk_follower','Suiveur'))}">${lkBusOpts(L.follower)}</select>
+            <select class="ctl-select" onchange="__mx.lkLinkField(${L.id},'table',this.value)" aria-label="${esc(T('plugin.mixer.lk_table','Table'))}">${lkTableOpts(L.table_id)}</select>
+            ${pp?`<select class="ctl-select" onchange="__mx.lkLinkField(${L.id},'auto',this.value)" aria-label="${esc(T('plugin.mixer.lk_auto','AUTO du meneur'))}">${
+                lkAutos.map(a=>`<option value="${a}"${a===L.auto?' selected':''}>${esc(lkAutoLabel(a))}</option>`).join('')}</select>`:''}
+            <button type="button" role="switch" class="ctl-push ctl-push--led ctl-push--small" aria-pressed="${L.on?'true':'false'}" onclick="__mx.lkLinkToggle(${L.id})"
+                aria-label="${esc(T('plugin.mixer.lk_on_aria','Lien {n} actif').replace('{n}',L.id))}"><span class="ctl-led"></span>${esc(T('plugin.mixer.lk_chip','LIEN'))}</button>
+            <button type="button" class="ctl-push ctl-push--small" onclick="__mx.lkLinkDel(${L.id})" aria-label="${esc(T('plugin.mixer.lk_link_del','Retirer le lien'))}">✕</button>
+        </div>`;
+    }
+    function sideLinksHtml(){
+        if(!lkEngine) return '';
+        const n=lkNew||(lkNew={leader:lkBuses[0]||'', follower:lkBuses[2]||lkBuses[1]||'', table:null, auto:'cut_at_end'});
+        const pp=/\.pgm$/.test(n.leader)&&/\.pgm$/.test(n.follower);
+        const tabs=lkTables.map(t=>lkTableHtml(t.id)).join('')+(lkDrafts.new?lkTableHtml('new'):'');
+        const outRows=(outs||[]).map(o=>`<label class="mx-k-field mx-lk-out"><span class="ctl-knob-name">${esc(o.name)}</span>
+                <select class="ctl-select" onchange="__mx.lkOutTable(${o.id},this.value)" aria-label="${esc(T('plugin.mixer.lk_out_aria','Table de la sortie {o}').replace('{o}',o.name))}">${lkTableOpts(o.table_id||null)
+                    .replace(esc(T('plugin.mixer.lk_table_none','aucune (même source)')),esc(T('plugin.mixer.lk_out_none','aucune')))}</select></label>`).join('');
+        return `<span class="mx-preset-section-label">${esc(T('plugin.mixer.lk_tables','Tables'))}</span>
+            <p class="meta">${esc(T('plugin.mixer.lk_tables_help','Une ligne = une source et sa remplaçante. Une table sert aux liens et aux sorties.'))}</p>
+            ${tabs||`<p class="meta">${esc(T('plugin.mixer.lk_tables_none','Aucune table.'))}</p>`}
+            <div class="mx-out-actions"><button type="button" class="ctl-push ctl-push--small"${lkTables.length>=lkMaxT||lkDrafts.new?' disabled':''} onclick="__mx.lkTblNew()">${esc(T('plugin.mixer.lk_table_new','Nouvelle table'))}</button></div>
+            <span class="mx-preset-section-label">${esc(T('plugin.mixer.lk_links','Liens'))}</span>
+            <p class="meta">${esc(T('plugin.mixer.lk_links_help','Le suiveur prend, sur la même image, ce que la table donne pour la source du meneur. Un choix à la main tient jusqu\'au prochain changement du meneur.'))}</p>
+            ${lkLinks.map(lkLinkHtml).join('')||`<p class="meta">${esc(T('plugin.mixer.lk_links_none','Aucun lien.'))}</p>`}
+            <div class="mx-lk-row mx-lk-new">
+                <select class="ctl-select" onchange="__mx.lkNewField('leader',this.value)" aria-label="${esc(T('plugin.mixer.lk_leader','Meneur'))}">${lkBusOpts(n.leader)}</select>
+                <span class="meta" aria-hidden="true">→</span>
+                <select class="ctl-select" onchange="__mx.lkNewField('follower',this.value)" aria-label="${esc(T('plugin.mixer.lk_follower','Suiveur'))}">${lkBusOpts(n.follower)}</select>
+                <select class="ctl-select" onchange="__mx.lkNewField('table',this.value)" aria-label="${esc(T('plugin.mixer.lk_table','Table'))}">${lkTableOpts(n.table)}</select>
+                ${pp?`<select class="ctl-select" onchange="__mx.lkNewField('auto',this.value)" aria-label="${esc(T('plugin.mixer.lk_auto','AUTO du meneur'))}">${
+                    lkAutos.map(a=>`<option value="${a}"${a===n.auto?' selected':''}>${esc(lkAutoLabel(a))}</option>`).join('')}</select>`:''}
+                <button type="button" class="ctl-push ctl-push--small"${lkLinks.length>=lkMaxL?' disabled':''} onclick="__mx.lkLinkAdd()">${esc(T('plugin.mixer.lk_link_add','Ajouter le lien'))}</button>
+            </div>
+            <span class="mx-preset-section-label">${esc(T('plugin.mixer.lk_outputs','Table de chaque sortie'))}</span>
+            <p class="meta">${esc(T('plugin.mixer.lk_outputs_help','Dans l\'image de la sortie, tout ce que la table liste est remplacé : fond, keyers, DSK, et dans les M/E ré-entrées. Le pupitre ne bouge pas.'))}</p>
+            <div class="mx-lk-outs">${outRows}</div>`;
+    }
+    function linksRender(){ const el=$('#mx-side-links'); if(el) el.innerHTML=sideLinksHtml(); }
+    function lkErr(j,status){
+        const p=(j&&j.params)||{};
+        if(j&&j.code==='link_cycle') return T('plugin.mixer.err_link_cycle','Refusé : ce lien fermerait une boucle ({cycle}).').replace('{cycle}',p.cycle||'?');
+        if(j&&j.code==='link_self') return T('plugin.mixer.err_link_self','Un bus ne peut pas se suivre lui-même.');
+        if(j&&j.code==='link_follower_taken') return T('plugin.mixer.err_link_follower_taken','Ce bus suit déjà un autre meneur (lien {n}).').replace('{n}',p.link!=null?p.link:'?');
+        if(j&&j.code==='table_in_use') return T('plugin.mixer.err_table_in_use','Table utilisée ({u}) : retirez-la d\'abord des liens et des sorties.').replace('{u}',p.users||'?');
+        if(j&&j.code==='table_name_taken') return T('plugin.mixer.err_table_name_taken','Le nom « {n} » est déjà pris.').replace('{n}',p.name||'?');
+        if(j&&j.code==='table_unknown') return T('plugin.mixer.err_table_unknown','Table inconnue : {t}.').replace('{t}',p.table||'?');
+        if(j&&(j.code==='table_full'||j.code==='link_full')) return T('plugin.mixer.err_lk_full','{max} au plus sur ce mélangeur.').replace('{max}',p.max!=null?p.max:'?');
+        if(j&&Array.isArray(j.rejected)) return T('plugin.mixer.err_lk_rejected','Valeur refusée : {f}.').replace('{f}',j.rejected.join(', '));
+        return engineErr(j,status);
+    }
+    async function lkPost(path,body){
+        if(VMID==null) return null;
+        try{
+            const r=await fetch(`/api/containers/${VMID}/plugin/${path}`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body||{})});
+            let j={}; try { j=await r.json(); } catch (_) {}
+            if(!r.ok) throw new Error(lkErr(j,r.status));
+            clearError(); return j;
+        }catch(e){ showError(T('plugin.mixer.lk_err','Liens : ')+e.message); return null; }
+        finally{ fetchState({fullRebuild:false}); }
+    }
+    function lkTblNew(){ lkDrafts.new={name:'', missing:'same', rows:[]}; linksRender(); }
+    function lkTblCancel(id){ delete lkDrafts[id]; linksRender(); }
+    function lkTblField(id,f,v){ id=id==='new'?id:parseInt(id,10); lkDraft(id)[f]=v; }
+    function lkRowAdd(id){ id=id==='new'?id:parseInt(id,10); const d=lkDraft(id); d.rows.push({src:0, dst:0}); linksRender(); }
+    function lkRowSet(id,n,f,v){ id=id==='new'?id:parseInt(id,10); const r=lkDraft(id).rows[n]; if(r) r[f]=lkVal(v); }
+    function lkRowDel(id,n){ id=id==='new'?id:parseInt(id,10); lkDraft(id).rows.splice(n,1); linksRender(); }
+    async function lkTblSave(id){
+        id=id==='new'?id:parseInt(id,10);
+        const d=lkDraft(id), body={name:String(d.name||'').trim(), missing:d.missing, rows:d.rows.map(r=>({src:r.src, dst:r.dst}))};
+        if(!body.name){ showError(T('plugin.mixer.lk_name_required','Une table doit avoir un nom.')); return; }
+        if(id!=='new') body.table=id;
+        const j=await lkPost('tables',body);
+        if(j){ delete lkDrafts[id]; if(Array.isArray(j.tables)) lkTables=j.tables; linksRender(); }
+    }
+    async function lkTblDel(id){ const j=await lkPost('tables',{remove:id}); if(j){ delete lkDrafts[id]; if(Array.isArray(j.tables)) lkTables=j.tables; linksRender(); } }
+    async function lkLinkField(id,f,v){
+        const body={link:id}; body[f]=f==='table'?(v===''?null:parseInt(v,10)):v;
+        const j=await lkPost('links',body); if(!j) linksRender();
+    }
+    function lkLinkToggle(id){ const L=lkLinks.find(x=>x.id===id); return lkPost('links',{link:id, on:!(L&&L.on)}); }
+    function lkLinkDel(id){ return lkPost('links',{remove:id}); }
+    function lkNewField(f,v){ if(!lkNew) return; lkNew[f]=f==='table'?(v===''?null:parseInt(v,10)):v; if(f!=='table'&&f!=='auto') linksRender(); }
+    async function lkLinkAdd(){
+        const n=lkNew||{}; const body={leader:n.leader, follower:n.follower, table:n.table, on:true};
+        if(/\.pgm$/.test(n.leader)&&/\.pgm$/.test(n.follower)) body.auto=n.auto||'cut_at_end';
+        const j=await lkPost('links',body); if(j){ lkNew=null; if(Array.isArray(j.links)) lkLinks=j.links; linksRender(); }
+    }
+    function lkOutTable(oid,v){ return lkPost('outputs',{output:oid, table:v===''?null:parseInt(v,10)}); }
+    // PUCE « LIEN ← M/E 1 » sur la rangée d'un bus SUIVEUR : un appui coupe ou rétablit le lien.
+    function linkChipHtml(busId){
+        const L=lkLinks.find(x=>x.follower===busId); if(!L) return '';
+        const lab=T('plugin.mixer.lk_chip_lab','LIEN ← {l}').replace('{l}',lkLeaderShort(L));
+        const tip=(L.on?T('plugin.mixer.lk_chip_on','Suit {l}{t} — toucher pour couper le lien'):T('plugin.mixer.lk_chip_off','Lien coupé avec {l} — toucher pour le rétablir'))
+            .replace('{l}',busLabel(L.leader)).replace('{t}',L.table?' ('+L.table+')':'');
+        return `<button type="button" role="switch" class="ctl-push ctl-push--led ctl-push--small mx-link-chip" data-link="${L.id}" aria-pressed="${L.on?'true':'false'}"
+            title="${esc(tip)}" aria-label="${esc(tip)}" onclick="__mx.lkLinkToggle(${L.id})"><span class="ctl-led"></span>${esc(lab)}</button>`;
+    }
+    function linkSlotHtml(busId){ return busId?`<span class="mx-link-slot" data-link-bus="${esc(busId)}">${linkChipHtml(busId)}</span>`:''; }
+    function linkChipsRender(){
+        $all('[data-link-bus]').forEach(el=>{ const h=linkChipHtml(el.dataset.linkBus); if(el._mxLk!==h){ el.innerHTML=h; el._mxLk=h; } });
+    }
     // ─── Sorties programme (0.23.53) ──────────────────────────────────────────────────────────
     // Moteur à sorties (`s.outputs`) : MATRICE couches × sorties (une colonne par sortie, son nom),
     // une ligne « Tally » (la sortie compte-t-elle pour le tally), la base du PVW — tout à chaud par
@@ -1255,7 +1455,7 @@ window.MXLPlugins.mixer = (function () {
     // d'avant (PGM fixe, CLEAN par le booléen des keyers).
     let outs=null, pvwBase=null, pvwShm=null, outMax=4, outNameMax=24, lastOutputs='', outDraft=null;
     function outputsFromState(s){
-        outs=Array.isArray(s.outputs)?s.outputs.map(o=>({id:o.id, name:o.name, shm:o.shm, tally:!!o.tally, layers:(o.layers||[]).slice(), me:o.me||1})):null;
+        outs=Array.isArray(s.outputs)?s.outputs.map(o=>({id:o.id, name:o.name, shm:o.shm, tally:!!o.tally, layers:(o.layers||[]).slice(), me:o.me||1, table_id:o.table_id||null})):null;
         pvwBase=(s.pvw_base===undefined)?0:s.pvw_base; pvwShm=s.pvw_shm||null;
         outMax=(s.caps&&s.caps.max_outputs)||4; outNameMax=(s.caps&&s.caps.output_name_max)||24;
         lastOutputs=JSON.stringify([s.outputs||null, s.pvw_base===undefined?0:s.pvw_base]);
@@ -2364,6 +2564,8 @@ window.MXLPlugins.mixer = (function () {
         if(pr!==lastPresets){ lastPresets=pr; renderSideKeyer(); }
         // Sorties changées ailleurs (macro, autre poste, redéploiement) : la rubrique Sorties suit.
         if(JSON.stringify([s.outputs||null, s.pvw_base===undefined?0:s.pvw_base])!==lastOutputs){ outputsFromState(s); outputsRender(); }
+        // Liens et tables (0.23.77) changés ailleurs (macro, autre poste) : rubrique et puces LIEN suivent.
+        if(lkSig(s)!==lkSigLast){ linksFromState(s); linksRender(); linkChipsRender(); }
         if(s.next_targets){ targets=targetsFromState(s.next_targets); targetsApplyToUi(); }
         dskEnabled=!!s.overlay_enabled; dskRefreshUi(); tbarSyncWithState(s);
     }
@@ -3213,6 +3415,9 @@ window.MXLPlugins.mixer = (function () {
         tallySet,tallyMap,setView,sideToggle,sideClose,sideSecSet,sideEditKeyer,keyerRowPick,
         // Sorties programme (0.23.53) : couche × sortie, tally, base du PVW (à chaud) ; forme (↻).
         outLayer,outTally,outPvwBase,outName,outAdd,outRemove,outPvwToggle,outCancel,outApply,outMe,
+        // Liens de bus et tables (0.23.77) : tables (brouillon local, enregistrées entières), liens, table de sortie, puce LIEN.
+        lkTblNew,lkTblCancel,lkTblField,lkRowAdd,lkRowSet,lkRowDel,lkTblSave,lkTblDel,lkLinkField,lkLinkToggle,lkLinkDel,lkNewField,lkLinkAdd,lkOutTable,
+        linkChipHtml,busLabel,
         // Changement d'un champ de keyer (type, input, key_input, ccolor) : même chemin que les champs.
         keyerField:(i,act,v)=>keyerSelect(i,act,v),
         // Geste de keyer par son nom (onair, auto, clean, edit, rowfill, rowkey, copy, paste, psave,
