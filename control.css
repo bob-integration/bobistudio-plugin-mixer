@@ -427,3 +427,7 @@
 .mx-lk-row { display:flex; flex-wrap:wrap; gap:6px; align-items:center; margin:4px 0; }
 .mx-lk-table { border:1px solid var(--border-soft); border-radius:4px; padding:6px 8px; margin:6px 0; }
 .mx-lk-outs { display:flex; flex-direction:column; gap:6px; }
+
+/* Automatique selon la source (0.23.78) : puce AUTO sous la durée de la couche, sources du ⚙ serrées. */
+.mx-kf-chip { align-self:center; }
+.mx-kf-srcs { gap:6px; }

@@ -13,9 +13,9 @@
     "mode": "mixer",
     "desc_i18n": "settings.js.skh_desc_mixer"
   },
-  "version": "0.23.77",
+  "version": "0.23.78",
   "requires": {"core_min": "0.9.14"},
-  "description": "Mélangeur N→PGM/CLEAN/PVW : N entrées (1-20), bus PGM (+ 1 à 4 keyers amont et 0 à 2 DSK aval, chacun dve/linear/luma/chroma/motif/page web), CLEAN, PVW, transitions (cut/dissolve/wipe). Piloté à chaud (page Traitements + pupitre ATEM). 1 à 4 M/E dans un même conteneur (`mes`), ré-entrée d'une M/E dans une autre, prise liée. Liens de bus (un bus en suit un autre au travers d'une table nommée) et tables de substitution par sortie. Mode tranche MXL opt-in (slice_mode).",
+  "description": "Mélangeur N→PGM/CLEAN/PVW : N entrées (1-20), bus PGM (+ 1 à 4 keyers amont et 0 à 2 DSK aval, chacun dve/linear/luma/chroma/motif/page web), CLEAN, PVW, transitions (cut/dissolve/wipe). Piloté à chaud (page Traitements + pupitre ATEM). 1 à 4 M/E dans un même conteneur (`mes`), ré-entrée d'une M/E dans une autre, prise liée. Liens de bus (un bus en suit un autre au travers d'une table nommée) et tables de substitution par sortie. Keyer ou DSK allumé / éteint automatiquement selon la source du fond PGM (liste par couche). Mode tranche MXL opt-in (slice_mode).",
   "nav": {
     "section": "composition",
     "label": "Composition",
@@ -483,7 +483,14 @@
       "/me/4/keyer/rate",
       "/me/4/keyer/web",
       "/tables",
-      "/links"
+      "/links",
+      "/keyer/follow",
+      "/dsk/follow",
+      "/dsk/1/follow",
+      "/dsk/2/follow",
+      "/me/2/keyer/follow",
+      "/me/3/keyer/follow",
+      "/me/4/keyer/follow"
     ],
     "read_endpoints": [
       "/state",
@@ -594,7 +601,14 @@
         "/me/4/keyer/rate",
         "/me/4/keyer/web",
         "/tables",
-        "/links"
+        "/links",
+        "/keyer/follow",
+        "/dsk/follow",
+        "/dsk/1/follow",
+        "/dsk/2/follow",
+        "/me/2/keyer/follow",
+        "/me/3/keyer/follow",
+        "/me/4/keyer/follow"
       ]
     },
     "recall": {
@@ -1103,6 +1117,17 @@
         }
       },
       {
+        "label": "Keyer · automatique",
+        "endpoint": "/keyer/follow",
+        "fields": {
+          "follow": {
+            "label": "Automatique selon la source du fond PGM (liste au ⚙)",
+            "type": "bool",
+            "default": false
+          }
+        }
+      },
+      {
         "label": "Keyer · page web",
         "endpoint": "/keyer/web",
         "fields": {
@@ -1434,6 +1459,17 @@
               },
               "auto_alt": {
                 "label": "N/R de l'AUTO (sens alterné)",
+                "type": "bool",
+                "default": false
+              }
+            }
+          },
+          {
+            "label": "DSK · automatique",
+            "endpoint": "/dsk/follow",
+            "fields": {
+              "follow": {
+                "label": "Automatique selon la source du fond PGM (liste au ⚙)",
                 "type": "bool",
                 "default": false
               }
@@ -1895,6 +1931,17 @@
             }
           },
           {
+            "label": "M/E 2 · Keyer · automatique",
+            "endpoint": "/me/2/keyer/follow",
+            "fields": {
+              "follow": {
+                "label": "Automatique selon la source du fond PGM (liste au ⚙)",
+                "type": "bool",
+                "default": false
+              }
+            }
+          },
+          {
             "label": "M/E 2 · Keyer · page web",
             "endpoint": "/me/2/keyer/web",
             "fields": {
@@ -2210,6 +2257,17 @@
             }
           },
           {
+            "label": "M/E 3 · Keyer · automatique",
+            "endpoint": "/me/3/keyer/follow",
+            "fields": {
+              "follow": {
+                "label": "Automatique selon la source du fond PGM (liste au ⚙)",
+                "type": "bool",
+                "default": false
+              }
+            }
+          },
+          {
             "label": "M/E 3 · Keyer · page web",
             "endpoint": "/me/3/keyer/web",
             "fields": {
@@ -2519,6 +2577,17 @@
               },
               "auto_alt": {
                 "label": "N/R de l'AUTO (sens alterné)",
+                "type": "bool",
+                "default": false
+              }
+            }
+          },
+          {
+            "label": "M/E 4 · Keyer · automatique",
+            "endpoint": "/me/4/keyer/follow",
+            "fields": {
+              "follow": {
+                "label": "Automatique selon la source du fond PGM (liste au ⚙)",
                 "type": "bool",
                 "default": false
               }
@@ -4377,6 +4446,392 @@
           "options_path": "tables_items"
         }
       ]
+    },
+    {
+      "id": "keyer_follow_on",
+      "label": "Keyer : automatique selon la source (activer / couper)",
+      "endpoint": "/keyer/follow",
+      "help": "Activé avec une liste de sources : quand la source du fond PGM de sa M/E change, le keyer s'allume si elle est dans la liste, s'éteint sinon — au CUT sur la même image, à l'AUTO ou à la T-barre avec la transition. Un geste manuel tient jusqu'au prochain changement. Persisté.",
+      "params": [
+        {
+          "key": "keyer",
+          "label": "Keyer",
+          "type": "number",
+          "default": 1,
+          "options": [
+            {
+              "value": 1,
+              "label": "1"
+            },
+            {
+              "value": 2,
+              "label": "2"
+            },
+            {
+              "value": 3,
+              "label": "3"
+            },
+            {
+              "value": 4,
+              "label": "4"
+            }
+          ]
+        },
+        {
+          "key": "on",
+          "label": "Actif",
+          "type": "bool",
+          "default": true
+        },
+        {
+          "key": "me",
+          "label": "M/E (1 par défaut)",
+          "type": "number",
+          "default": 1,
+          "min": 1,
+          "max": 4,
+          "options_endpoint": "/me/sources",
+          "options_path": "mes"
+        }
+      ]
+    },
+    {
+      "id": "keyer_follow_toggle",
+      "label": "Keyer : automatique selon la source (bascule)",
+      "endpoint": "/keyer/follow",
+      "help": "Inverse l'automatique, comme la puce AUTO du pupitre.",
+      "params": [
+        {
+          "key": "keyer",
+          "label": "Keyer",
+          "type": "number",
+          "default": 1,
+          "options": [
+            {
+              "value": 1,
+              "label": "1"
+            },
+            {
+              "value": 2,
+              "label": "2"
+            },
+            {
+              "value": 3,
+              "label": "3"
+            },
+            {
+              "value": 4,
+              "label": "4"
+            }
+          ]
+        },
+        {
+          "key": "me",
+          "label": "M/E (1 par défaut)",
+          "type": "number",
+          "default": 1,
+          "min": 1,
+          "max": 4,
+          "options_endpoint": "/me/sources",
+          "options_path": "mes"
+        }
+      ]
+    },
+    {
+      "id": "keyer_follow_add",
+      "label": "Keyer : automatique, ajouter une source",
+      "endpoint": "/keyer/follow",
+      "help": "Ajoute une source à la liste de l'automatique (sans l'activer).",
+      "params": [
+        {
+          "key": "keyer",
+          "label": "Keyer",
+          "type": "number",
+          "default": 1,
+          "options": [
+            {
+              "value": 1,
+              "label": "1"
+            },
+            {
+              "value": 2,
+              "label": "2"
+            },
+            {
+              "value": 3,
+              "label": "3"
+            },
+            {
+              "value": 4,
+              "label": "4"
+            }
+          ]
+        },
+        {
+          "key": "add",
+          "label": "Source",
+          "type": "text",
+          "default": "0",
+          "options_endpoint": "/links",
+          "options_path": "sources"
+        },
+        {
+          "key": "me",
+          "label": "M/E (1 par défaut)",
+          "type": "number",
+          "default": 1,
+          "min": 1,
+          "max": 4,
+          "options_endpoint": "/me/sources",
+          "options_path": "mes"
+        }
+      ]
+    },
+    {
+      "id": "keyer_follow_remove",
+      "label": "Keyer : automatique, retirer une source",
+      "endpoint": "/keyer/follow",
+      "help": "Retire une source de la liste de l'automatique.",
+      "params": [
+        {
+          "key": "keyer",
+          "label": "Keyer",
+          "type": "number",
+          "default": 1,
+          "options": [
+            {
+              "value": 1,
+              "label": "1"
+            },
+            {
+              "value": 2,
+              "label": "2"
+            },
+            {
+              "value": 3,
+              "label": "3"
+            },
+            {
+              "value": 4,
+              "label": "4"
+            }
+          ]
+        },
+        {
+          "key": "remove",
+          "label": "Source",
+          "type": "text",
+          "default": "0",
+          "options_endpoint": "/links",
+          "options_path": "sources"
+        },
+        {
+          "key": "me",
+          "label": "M/E (1 par défaut)",
+          "type": "number",
+          "default": 1,
+          "min": 1,
+          "max": 4,
+          "options_endpoint": "/me/sources",
+          "options_path": "mes"
+        }
+      ]
+    },
+    {
+      "id": "keyer_follow_set",
+      "label": "Keyer : automatique, poser la liste",
+      "endpoint": "/keyer/follow",
+      "help": "Remplace la liste : sources séparées par des virgules, numérotées à partir de 0 comme sur PGM (« 0, 2, me2 ») ; vide = liste vide (l'automatique n'agit plus).",
+      "params": [
+        {
+          "key": "keyer",
+          "label": "Keyer",
+          "type": "number",
+          "default": 1,
+          "options": [
+            {
+              "value": 1,
+              "label": "1"
+            },
+            {
+              "value": 2,
+              "label": "2"
+            },
+            {
+              "value": 3,
+              "label": "3"
+            },
+            {
+              "value": 4,
+              "label": "4"
+            }
+          ]
+        },
+        {
+          "key": "sources",
+          "label": "Sources (« 0, 2, me2 »)",
+          "type": "text",
+          "default": ""
+        },
+        {
+          "key": "me",
+          "label": "M/E (1 par défaut)",
+          "type": "number",
+          "default": 1,
+          "min": 1,
+          "max": 4,
+          "options_endpoint": "/me/sources",
+          "options_path": "mes"
+        }
+      ]
+    },
+    {
+      "id": "dsk_follow_on",
+      "label": "DSK : automatique selon la source (activer / couper)",
+      "endpoint": "/dsk/follow",
+      "help": "Activé avec une liste de sources : quand la source du fond PGM de la M/E 1 change, le DSK s'allume si elle est dans la liste, s'éteint sinon — au CUT sur la même image, à l'AUTO ou à la T-barre avec la transition. Un geste manuel tient jusqu'au prochain changement. Persisté.",
+      "params": [
+        {
+          "key": "dsk",
+          "label": "DSK",
+          "type": "number",
+          "default": 1,
+          "options": [
+            {
+              "value": 1,
+              "label": "1"
+            },
+            {
+              "value": 2,
+              "label": "2"
+            }
+          ]
+        },
+        {
+          "key": "on",
+          "label": "Actif",
+          "type": "bool",
+          "default": true
+        }
+      ]
+    },
+    {
+      "id": "dsk_follow_toggle",
+      "label": "DSK : automatique selon la source (bascule)",
+      "endpoint": "/dsk/follow",
+      "help": "Inverse l'automatique, comme la puce AUTO du pupitre.",
+      "params": [
+        {
+          "key": "dsk",
+          "label": "DSK",
+          "type": "number",
+          "default": 1,
+          "options": [
+            {
+              "value": 1,
+              "label": "1"
+            },
+            {
+              "value": 2,
+              "label": "2"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "dsk_follow_add",
+      "label": "DSK : automatique, ajouter une source",
+      "endpoint": "/dsk/follow",
+      "help": "Ajoute une source à la liste de l'automatique (sans l'activer).",
+      "params": [
+        {
+          "key": "dsk",
+          "label": "DSK",
+          "type": "number",
+          "default": 1,
+          "options": [
+            {
+              "value": 1,
+              "label": "1"
+            },
+            {
+              "value": 2,
+              "label": "2"
+            }
+          ]
+        },
+        {
+          "key": "add",
+          "label": "Source",
+          "type": "text",
+          "default": "0",
+          "options_endpoint": "/links",
+          "options_path": "sources"
+        }
+      ]
+    },
+    {
+      "id": "dsk_follow_remove",
+      "label": "DSK : automatique, retirer une source",
+      "endpoint": "/dsk/follow",
+      "help": "Retire une source de la liste de l'automatique.",
+      "params": [
+        {
+          "key": "dsk",
+          "label": "DSK",
+          "type": "number",
+          "default": 1,
+          "options": [
+            {
+              "value": 1,
+              "label": "1"
+            },
+            {
+              "value": 2,
+              "label": "2"
+            }
+          ]
+        },
+        {
+          "key": "remove",
+          "label": "Source",
+          "type": "text",
+          "default": "0",
+          "options_endpoint": "/links",
+          "options_path": "sources"
+        }
+      ]
+    },
+    {
+      "id": "dsk_follow_set",
+      "label": "DSK : automatique, poser la liste",
+      "endpoint": "/dsk/follow",
+      "help": "Remplace la liste : sources séparées par des virgules, numérotées à partir de 0 comme sur PGM (« 0, 2, me2 ») ; vide = liste vide (l'automatique n'agit plus).",
+      "params": [
+        {
+          "key": "dsk",
+          "label": "DSK",
+          "type": "number",
+          "default": 1,
+          "options": [
+            {
+              "value": 1,
+              "label": "1"
+            },
+            {
+              "value": 2,
+              "label": "2"
+            }
+          ]
+        },
+        {
+          "key": "sources",
+          "label": "Sources (« 0, 2, me2 »)",
+          "type": "text",
+          "default": ""
+        }
+      ]
     }
   ],
   "state": [
@@ -4841,6 +5296,132 @@
       "endpoint": "/state",
       "path": "link.8.table",
       "type": "text"
+    },
+    {
+      "id": "me1_keyer1_auto",
+      "label": "M/E 1 : keyer 1 automatique selon la source",
+      "endpoint": "/state",
+      "path": "me.1.keyer.1.auto",
+      "type": "bool"
+    },
+    {
+      "id": "me1_keyer2_auto",
+      "label": "M/E 1 : keyer 2 automatique selon la source",
+      "endpoint": "/state",
+      "path": "me.1.keyer.2.auto",
+      "type": "bool"
+    },
+    {
+      "id": "me1_keyer3_auto",
+      "label": "M/E 1 : keyer 3 automatique selon la source",
+      "endpoint": "/state",
+      "path": "me.1.keyer.3.auto",
+      "type": "bool"
+    },
+    {
+      "id": "me1_keyer4_auto",
+      "label": "M/E 1 : keyer 4 automatique selon la source",
+      "endpoint": "/state",
+      "path": "me.1.keyer.4.auto",
+      "type": "bool"
+    },
+    {
+      "id": "me2_keyer1_auto",
+      "label": "M/E 2 : keyer 1 automatique selon la source",
+      "endpoint": "/state",
+      "path": "me.2.keyer.1.auto",
+      "type": "bool"
+    },
+    {
+      "id": "me2_keyer2_auto",
+      "label": "M/E 2 : keyer 2 automatique selon la source",
+      "endpoint": "/state",
+      "path": "me.2.keyer.2.auto",
+      "type": "bool"
+    },
+    {
+      "id": "me2_keyer3_auto",
+      "label": "M/E 2 : keyer 3 automatique selon la source",
+      "endpoint": "/state",
+      "path": "me.2.keyer.3.auto",
+      "type": "bool"
+    },
+    {
+      "id": "me2_keyer4_auto",
+      "label": "M/E 2 : keyer 4 automatique selon la source",
+      "endpoint": "/state",
+      "path": "me.2.keyer.4.auto",
+      "type": "bool"
+    },
+    {
+      "id": "me3_keyer1_auto",
+      "label": "M/E 3 : keyer 1 automatique selon la source",
+      "endpoint": "/state",
+      "path": "me.3.keyer.1.auto",
+      "type": "bool"
+    },
+    {
+      "id": "me3_keyer2_auto",
+      "label": "M/E 3 : keyer 2 automatique selon la source",
+      "endpoint": "/state",
+      "path": "me.3.keyer.2.auto",
+      "type": "bool"
+    },
+    {
+      "id": "me3_keyer3_auto",
+      "label": "M/E 3 : keyer 3 automatique selon la source",
+      "endpoint": "/state",
+      "path": "me.3.keyer.3.auto",
+      "type": "bool"
+    },
+    {
+      "id": "me3_keyer4_auto",
+      "label": "M/E 3 : keyer 4 automatique selon la source",
+      "endpoint": "/state",
+      "path": "me.3.keyer.4.auto",
+      "type": "bool"
+    },
+    {
+      "id": "me4_keyer1_auto",
+      "label": "M/E 4 : keyer 1 automatique selon la source",
+      "endpoint": "/state",
+      "path": "me.4.keyer.1.auto",
+      "type": "bool"
+    },
+    {
+      "id": "me4_keyer2_auto",
+      "label": "M/E 4 : keyer 2 automatique selon la source",
+      "endpoint": "/state",
+      "path": "me.4.keyer.2.auto",
+      "type": "bool"
+    },
+    {
+      "id": "me4_keyer3_auto",
+      "label": "M/E 4 : keyer 3 automatique selon la source",
+      "endpoint": "/state",
+      "path": "me.4.keyer.3.auto",
+      "type": "bool"
+    },
+    {
+      "id": "me4_keyer4_auto",
+      "label": "M/E 4 : keyer 4 automatique selon la source",
+      "endpoint": "/state",
+      "path": "me.4.keyer.4.auto",
+      "type": "bool"
+    },
+    {
+      "id": "dsk1_auto_follow",
+      "label": "DSK 1 automatique selon la source",
+      "endpoint": "/state",
+      "path": "me.1.dsk.1.auto",
+      "type": "bool"
+    },
+    {
+      "id": "dsk2_auto_follow",
+      "label": "DSK 2 automatique selon la source",
+      "endpoint": "/state",
+      "path": "me.1.dsk.2.auto",
+      "type": "bool"
     }
   ],
   "_resources_mesure": "Cœurs DÉDIÉS (décision de Cyril, 2026-10-29) : le mélangeur ne doit plus partager le pool avec le transcodeur, les stills, le monitoring ou la passerelle — le 28/10, des cœurs gardés par des conteneurs détruits avaient réduit ce pool à 2 cœurs et le mélangeur était tombé à 22-32 i/s. Calibré sur mesure (banc dell-1 #1277, 0.23.48, 2026-10-29 vers 19h, 30 s de cgroup cpu.stat échantillonnées à la seconde, 1080p50 en mode tranche sous l'opérateur scripté de la campagne de nuit : coupes, AUTO, volets, keyers, 5-10 abonnés) : 1,86 cœur en moyenne, 2,09 en médiane, 2,53 au pire. Fils : boucle principale (PGM/CLEAN), fil PVW (0.23.40), 4 fils mvk, serveurs HTTP. Sur la Z8 (#227), keyer coupé : own 2,5-3,4 ms par image. 3 cœurs = ~1,6x la moyenne mesurée, de quoi payer les pointes et la gigue. À REMESURER avant de réduire (keyers, nombre d'entrées, volets bordés).",

@@ -2525,6 +2525,280 @@ state["tables"] = []
 state["links"] = []
 _tables_links_init()
 
+
+# ─── KEYER FOLLOWS THE BACKGROUND (0.23.78, 2026-11-28, Cyril's decisions) ──────────────────────
+# A keyer (any M/E) or a DSK (M/E 1) may carry a RULE: a list of sources (inputs, "me<k>", black).
+# The TRIGGER is the PGM background of the layer's M/E — the bus value, never what an output table
+# or a link table makes of it (tables recompose an output, the desk does not move). DSKs follow the
+# PGM background of M/E 1. The rule is EDGE-triggered: it acts when the background CHANGES —
+#   · CUT (any way the bus moves without a move: /pgm, CUT, a link follower, a T-bar committed in
+#     one step): the layer takes its state (on ⇔ the new background is in the list) on the SAME
+#     frame, its own motion cancelled;
+#   · AUTO / T-bar of the background (a move, mirrored ones included — link `same_transition`): the
+#     layer joins THAT move, as if it were ticked in it (same start, same duration, same position),
+#     entering or leaving; a layer already in the right state is left alone. The rule re-reads the
+#     incoming source when a hot bus changes it during the move. A move cancelled (T-bar back to
+#     0) takes nothing; a move whose end did not carry the layer (CUT during the AUTO, a mirrored
+#     T-bar committed by its leader) sets the layer to its state at its end.
+#   · A MANUAL gesture — ON AIR, AUTO of the layer, ticking it in the transition (a DSK TIE is
+#     one) — holds until the next change of the background; then the rule resumes. Arming the rule
+#     (switching it on, or a list that was empty) moves nothing: it acts at the next change.
+# No rule on (off, or an empty list): nothing of this runs — frame path and state of 0.23.77.
+# Set HOT (POST /keyer/follow, /dsk/<n>/follow, /me/<k>/keyer/follow), persisted with the delays
+# document (key `key_follow`, absent when no layer has a rule).
+FOLLOW_SRCS_MAX = 64
+_KF = dict()                      # (me, layer index) -> rule: on, srcs, seen, pend, man
+_KF_ON = [False]                  # some rule is live: _kf_step runs at the latch and after a request
+
+
+def _kf_rule(me, L, create=False):
+    r = _KF.get((me, L))
+    if r is None and create:
+        r = _KF[(me, L)] = dict(on=False, srcs=[], seen=None, pend=None, man=False)
+    return r
+
+
+def _kf_live(r):
+    return r is not None and bool(r["on"]) and bool(r["srcs"])
+
+
+def _kf_refresh():
+    _KF_ON[0] = any(_kf_live(r) for r in _KF.values())
+
+
+def _kf_move(M):
+    """Background move of M/E `M` in progress — T-bar first, then AUTO (cf. _me_bgd_of) — or None."""
+    for name in ("manual_mix", "transition"):
+        mv = M[name]
+        if mv is not None and mv.get("bgd"):
+            return mv
+    return None
+
+
+def _kf_arm(me, r):
+    """The rule (re)armed (appelant sous state_lock): the background on PGM now — and a move in
+    progress — count as seen; the rule acts at the NEXT change."""
+    M = _me_state(me)
+    r["seen"] = M["pgm"]
+    mv = _kf_move(M)
+    r["pend"] = mv["bgd"]["to_idx"] if mv is not None else None
+    r["man"] = mv is not None
+
+
+def _kf_hold(L, M=None):
+    """A manual gesture on layer L of the M/E addressed (appelant sous state_lock): it holds for
+    the change in progress (nothing to record between changes: the rule is edge-triggered)."""
+    r = _kf_rule(_me_num(M), L)
+    if r is not None and r["pend"] is not None:
+        r["man"] = True
+
+
+def _kf_claim(M, idxs):
+    """A CUT that applied layers ticked by hand (appelant sous state_lock): this change is theirs."""
+    me = _me_num(M)
+    for L in idxs:
+        r = _kf_rule(me, L)
+        if _kf_live(r):
+            r["seen"] = M["pgm"]
+            r["pend"] = None
+            r["man"] = False
+
+
+def _kf_set(L, on):
+    """Layer L of the M/E addressed to `on` at once, its motion cancelled (appelant sous
+    state_lock, dans _me_ctx). Already there and still: nothing."""
+    k = _layer(L)
+    if bool(k["active"]) == on and L not in _M()["key_autos"]:
+        return
+    k["active"] = on
+    _cancel_keyer_motion(L)
+
+
+def _kf_step():
+    """Applies every live rule (appelant sous state_lock) — at the frame latch, after the links,
+    and at the end of every control request."""
+    for (me, L), r in list(_KF.items()):
+        if not _kf_live(r):
+            continue
+        with _me_ctx(me) as M:
+            if L >= len(_layers()):
+                continue
+            mv = _kf_move(M)
+            pend = r["pend"]
+            if pend is not None and M["pgm"] == pend and (mv is None or mv["bgd"]["to_idx"] != pend):
+                # the move went through (a new one may already have started from there)
+                r["pend"] = None
+                r["seen"] = pend
+                if not r["man"]:
+                    _kf_set(L, pend in r["srcs"])
+                r["man"] = False
+                pend = None
+            if mv is not None:
+                to = mv["bgd"]["to_idx"]
+                if pend == to:
+                    continue
+                fresh = pend is None
+                r["pend"] = to
+                parts = mv.get("keyers")
+                if parts is None:
+                    parts = mv["keyers"] = dict()
+                ours = mv.get("_kf")
+                if ours is None:
+                    ours = mv["_kf"] = set()
+                if L in parts and L not in ours:
+                    r["man"] = True             # ticked by hand in this move: it governs this change
+                    continue
+                if fresh:
+                    r["man"] = False
+                if r["man"]:
+                    continue
+                want = to in r["srcs"]
+                if L in parts:                  # ours, the incoming source changed (hot bus)
+                    parts[L]["to_active"] = want
+                elif bool(_layer(L)["active"]) != want:
+                    M["key_autos"].pop(L, None)
+                    parts[L] = dict(from_active=bool(_layer(L)["active"]), to_active=want)
+                    ours.add(L)
+                continue
+            if pend is not None:                # cancelled (T-bar back to 0, a CUT elsewhere)
+                r["pend"] = None
+                r["man"] = False
+            if M["pgm"] != r["seen"]:           # CUT
+                r["seen"] = M["pgm"]
+                r["man"] = False
+                _kf_set(L, M["pgm"] in r["srcs"])
+
+
+def _kf_layer_key(me, L):
+    """Persisted / published key of layer L of M/E `me`: « k<n> » (keyer), « d<n> » (DSK)."""
+    nk = ME_N_KEYERS[me - 1]
+    return ("k%d" % (L + 1)) if L < nk else ("d%d" % (L - nk + 1))
+
+
+def _kf_layer_of(me, key):
+    """Layer index of « k<n> » / « d<n> » on M/E `me`, or None (a DSK exists on M/E 1 only)."""
+    s_ = str(key or "").strip().lower()
+    try:
+        n = int(s_[1:]) - 1
+    except ValueError:
+        return None
+    if s_[:1] == "k" and 0 <= n < ME_N_KEYERS[me - 1]:
+        return n
+    if s_[:1] == "d" and me == 1 and 0 <= n < N_DSK:
+        return N_KEYERS + n
+    return None
+
+
+def _kf_srcs(raw):
+    """A source list as given (list, or « 0, 2, me2 » — sources numbered from 0 as on /pgm) ->
+    (sorted unique internal values, None) or (None, the unreadable entry)."""
+    if raw is None or raw == "":
+        return [], None
+    if isinstance(raw, str):
+        raw = [x for x in raw.replace(";", ",").split(",") if x.strip()]
+    if not isinstance(raw, (list, tuple)) or len(raw) > FOLLOW_SRCS_MAX:
+        return None, raw
+    out = []
+    for x in raw:
+        v = _parse_src(x.strip() if isinstance(x, str) else x)
+        if v is None:
+            return None, x
+        if v not in out:
+            out.append(v)
+    return sorted(out, key=lambda v: (v >= ME_SRC_BASE, v == SRC_BLACK, v)), None
+
+
+def _kf_pub(me, L):
+    r = _kf_rule(me, L)
+    return dict(follow=bool(r and r["on"]), follow_sources=[_src_pub(v) for v in (r["srcs"] if r else [])])
+
+
+def _kf_doc():
+    """`key_follow` of the persisted document: every layer whose rule is on or lists something
+    (appelant sous state_lock) — None when there is none (document unchanged)."""
+    out = []
+    for (me, L), r in sorted(_KF.items()):
+        if r["on"] or r["srcs"]:
+            out.append(dict(me=me, layer=_kf_layer_key(me, L), on=bool(r["on"]),
+                            sources=[_src_pub(v) for v in r["srcs"]]))
+    return out or None
+
+
+def _kf_init():
+    """Rules at start: the persisted document (`delays.key_follow`). An unreadable entry (unknown
+    layer, unreadable source) is dropped, SIGNALLED."""
+    global CONFIG_WARNING
+    dl = CONFIG.get("delays") if isinstance(CONFIG.get("delays"), dict) else dict()
+    raw = dl.get("key_follow")
+    warn = []
+    for d in (raw if isinstance(raw, list) else []):
+        d = d if isinstance(d, dict) else dict()
+        try:
+            me = int(d.get("me", 1))
+        except (TypeError, ValueError):
+            me = 0
+        L = _kf_layer_of(me, d.get("layer")) if 1 <= me <= N_MES else None
+        srcs, bad = _kf_srcs(d.get("sources"))
+        if L is None or srcs is None:
+            warn.append("%s %s" % (d.get("me"), d.get("layer")))
+            continue
+        r = _kf_rule(me, L, create=True)
+        r["on"] = _as_bool(d.get("on", True))
+        r["srcs"] = srcs
+        _kf_arm(me, r)
+    _kf_refresh()
+    if warn:
+        w = "automatiques de keyer ignorés : " + ", ".join(warn)
+        CONFIG_WARNING = (CONFIG_WARNING + " ; " + w) if CONFIG_WARNING else w
+        log("CONFIG: keyer follow rules dropped: " + ", ".join(warn), "warning")
+
+
+def _kf_post(L, body):
+    """POST /keyer/follow, /dsk/<n>/follow (appelant dans _me_ctx) — the rule of layer L, HOT:
+      {{"on"|"follow": bool}}        switches it on / off ({{}} alone: toggles)
+      {{"sources": [..] | "0, 2, me2"}}  replaces the list (sources numbered from 0; "" empties it)
+      {{"add": src}} / {{"remove": src}}  one source added / removed
+    Combinable. An unreadable source -> 400 naming it, nothing applied. Returns (code, reply)."""
+    me = _me_num()
+    with state_lock:
+        r = _kf_rule(me, L, create=True)
+        was = _kf_live(r)
+        srcs = list(r["srcs"])
+        if "sources" in body:
+            srcs, bad = _kf_srcs(body.get("sources"))
+            if srcs is None:
+                return 400, dict(error="source illisible : %r" % (bad,), rejected=["sources"], code="follow_source",
+                                 params=dict(source=str(bad)))
+        for f in ("add", "remove"):
+            if f in body:
+                one, bad = _kf_srcs([body.get(f)])
+                if one is None or not one:
+                    return 400, dict(error="source illisible : %r" % (body.get(f),), rejected=[f], code="follow_source",
+                                     params=dict(source=str(body.get(f))))
+                srcs = [v for v in srcs if v != one[0]] + (one if f == "add" else [])
+        srcs, _bad = _kf_srcs([_src_pub(v) for v in srcs])
+        if len(srcs) > FOLLOW_SRCS_MAX:
+            return 400, dict(error="trop de sources", rejected=["sources"])
+        key = "on" if "on" in body else ("follow" if "follow" in body else None)
+        if key is not None:
+            on = _as_bool(body.get(key))
+        elif not any(f in body for f in ("sources", "add", "remove")):
+            on = not r["on"]
+        else:
+            on = r["on"]
+        r["on"] = on
+        r["srcs"] = srcs
+        if _kf_live(r) and not was:
+            _kf_arm(me, r)
+        _kf_refresh()
+        pub = _kf_pub(me, L)
+    log("mixer: M/E %d layer %s follow %s %s" % (me, _kf_layer_key(me, L), "on" if pub["follow"] else "off",
+                                                 pub["follow_sources"]), "info")
+    return 200, dict(ok=True, me=me, layer=_kf_layer_key(me, L), **pub)
+
+
+_kf_init()
+
 def _nr_after(used):
     """Fin d'une transition du fond (appelant sous state_lock) : en N/R, le sens du PROCHAIN volet
     s'inverse — seulement si ce qui vient d'être joué ÉTAIT un volet (`used` = preset capté au
@@ -2998,6 +3272,7 @@ def _dsks_pub():
         d["moving"] = (L in (mm.get("keyers") or dict()) or L in (tr.get("keyers") or dict())
                        or L in state["key_autos"])
         d["auto"] = L in state["key_autos"]
+        d.update(_kf_pub(1, L))                 # automatic from M/E 1's PGM background (0.23.78)
         d["web"] = _web_status(L) if k.get("type") == "web" else None
         out.append(_pub_srcs(d))
     return out
@@ -3017,6 +3292,7 @@ def _keyers_pub():
         d["moving"] = (i in (mm.get("keyers") or dict()) or i in (tr.get("keyers") or dict())
                        or i in M["key_autos"])
         d["auto"] = i in M["key_autos"]
+        d.update(_kf_pub(_me_num(M), i))        # automatic from the PGM background (0.23.78)
         d["web"] = _web_status(_web_id(i)) if k.get("type") == "web" else None
         d["input"] = _src_pub(d["input"]); d["key_input"] = _src_pub(d["key_input"])   # "me<k>" (0.23.75)
         out.append(d)
@@ -3193,7 +3469,19 @@ def _me_brief(k):
     """Short state of M/E k for macro conditions (appelant sous state_lock)."""
     M = _me_state(k)
     return dict(pgm=_src_pub(M["pgm"]), pvw=_src_pub(M["pvw"]), on_air=_me_on_air(k),
-                linked=bool(M["linked"]), transition=M["transition"] is not None)
+                linked=bool(M["linked"]), transition=M["transition"] is not None, **_kf_brief(k))
+
+
+def _kf_brief(k):
+    """`keyer.<n>.auto` (n = 1..MAX_KEYERS) and, on M/E 1, `dsk.<n>.auto` (n = 1..MAX_DSK): the
+    automatic from the PGM background is on (0.23.78) — always present, for macro conditions."""
+    nk = ME_N_KEYERS[k - 1] if k <= N_MES else 0
+    d = dict(keyer=dict((str(n + 1), dict(auto=bool(n < nk and (_kf_rule(k, n) or dict()).get("on"))))
+                        for n in range(MAX_KEYERS)))
+    if k == 1:
+        d["dsk"] = dict((str(j + 1), dict(auto=bool(j < N_DSK and (_kf_rule(1, N_KEYERS + j) or dict()).get("on"))))
+                        for j in range(MAX_DSK))
+    return d
 
 
 def _me_doc(k):
@@ -3407,7 +3695,7 @@ def _state_doc():
         # M/E absentes : présentes à vide — un état de macro `me.<k>.*` reste lisible quel que soit
         # le nombre de M/E déployées (comme outputs_tally).
         for _k in range(N_MES + 1, MAX_MES + 1):
-            s["me"][str(_k)] = dict(pgm=None, pvw=None, on_air=False, linked=False, transition=False)
+            s["me"][str(_k)] = dict(pgm=None, pvw=None, on_air=False, linked=False, transition=False, **_kf_brief(_k))
         if N_MES > 1:
             s["mes"] = [_me_doc(_k) for _k in range(1, N_MES + 1)]
         # Liens de bus et tables (0.23.77) : documents, `link.<n>.on|table` (états de macro, n = 1..8
@@ -3630,7 +3918,7 @@ def _preview_layer(path):
 # macros). Les réglages sont ceux d'un keyer (mêmes champs, mêmes bornes, sans « clean » : un DSK
 # n'est jamais dans le CLEAN) ; `web` règle l'URL de sa page.
 _DSK_SETTINGS = dict((ep.split("/")[-1], f) for ep, f in _KEYER_SETTINGS.items() if ep != "/keyer/clean")
-_DSK_ACTIONS = ("cut", "auto", "tie", "settings") + tuple(_DSK_SETTINGS)
+_DSK_ACTIONS = ("cut", "auto", "tie", "settings", "follow") + tuple(_DSK_SETTINGS)
 
 
 def _dsk_route(path, body):
@@ -3745,6 +4033,8 @@ def _take_apply(M, duration, snap, t0):
         for i, kp in kparts.items():
             _layer(i)["active"] = kp["to_active"]
         M["transition"] = None
+        if _KF_ON[0]:
+            _kf_claim(M, kparts)        # ticked by hand: this CUT is theirs (0.23.78)
     else:
         M["transition"] = dict(start=t0, duration_ms=duration, bgd=bgd_part, keyers=kparts,
                                preset=(snap if snap is not None else _snapshot_preset()))
@@ -3776,6 +4066,7 @@ def _overlay_apply_me1(body, url_key, en_key):
         if en_key in body:
             d["active"] = bool(body.get(en_key))
             _cancel_keyer_motion(N_KEYERS)
+            _kf_hold(N_KEYERS)
     return 200, {{"ok": True}}
 
 
@@ -3845,6 +4136,9 @@ class ControlHandler(BaseHTTPRequestHandler):
             with _ctl_serial:
                 self._do_POST_serial()
                 _links_after_post()        # links (0.23.77): the follower before any snapshot
+                if _KF_ON[0]:              # keyer follows the background (0.23.78), after the links
+                    with state_lock:
+                        _kf_step()
         finally:
             _state_bump()
 
@@ -4023,6 +4317,7 @@ class ControlHandler(BaseHTTPRequestHandler):
                 d = state["dsks"][j]
                 d["active"] = _as_bool(body.get("active")) if "active" in body else not d["active"]
                 _cancel_keyer_motion(L)
+                _kf_hold(L)
                 on = d["active"]
             self._reply(200, {{"ok": True, "dsk": j + 1, "active": on}})
         elif act == "tie":
@@ -4043,6 +4338,7 @@ class ControlHandler(BaseHTTPRequestHandler):
                     self._reply(200, {{"ok": True, "busy": True, "dsk": j + 1}}); return
                 part = _keyer_part(L)
                 _cancel_keyer_motion(L)
+                _kf_hold(L)
                 if dur <= 0:
                     d["active"] = part["to_active"]
                 else:
@@ -4050,6 +4346,13 @@ class ControlHandler(BaseHTTPRequestHandler):
                                                  mode=d.get("auto_mode"), dir=d.get("auto_dir"),
                                                  rev=bool(d.get("auto_rev")))
             self._reply(200, {{"ok": True, "dsk": j + 1, "to_active": part["to_active"], "duration_ms": dur}})
+        elif act == "follow":
+            # Automatic ON / OFF from M/E 1's PGM background (0.23.78) — cf. _kf_post.
+            with _me_ctx(1):
+                code, rep = _kf_post(L, body)
+            if code == 200:
+                rep["dsk"] = j + 1
+            self._reply(code, rep)
         elif act == "settings":
             doc = body.get("settings")
             if not isinstance(doc, dict):
@@ -4197,6 +4500,10 @@ class ControlHandler(BaseHTTPRequestHandler):
                 # Tables, liens, table de chaque sortie (0.23.77) — relus par _tables_links_init ;
                 # absents tant qu'il n'y en a pas (document inchangé).
                 d.update(_links_doc())
+                # Automatiques de keyer (0.23.78) — relus par _kf_init ; absent sans règle.
+                _kfd = _kf_doc()
+                if _kfd:
+                    d["key_follow"] = _kfd
                 # M/E (0.23.75) : M/E 1 = son LIÉ ; M/E k = keyers, préréglage, LIÉ, durée de l'AUTO —
                 # même document, relu par _me_saved. Absent d'un mélangeur à 1 M/E (document inchangé).
                 if N_MES > 1:
@@ -4672,6 +4979,8 @@ class ControlHandler(BaseHTTPRequestHandler):
                     for i, kp in kparts.items():
                         _layer(i)["active"] = kp["to_active"]
                     state["transition"] = None
+                    if _KF_ON[0]:
+                        _kf_claim(state, kparts)     # ticked by hand: this CUT is theirs (0.23.78)
                 else:
                     state["transition"] = {{
                         "start": time.time(),
@@ -4718,6 +5027,8 @@ class ControlHandler(BaseHTTPRequestHandler):
                         for i in _targeted_keyers():
                             _layer(i)["active"] = not _layer(i)["active"]
                             state["key_autos"].pop(i, None)
+                        if _KF_ON[0]:
+                            _kf_claim(state, _targeted_keyers())   # ticked by hand (0.23.78)
                     state["manual_mix"] = None
                 elif alpha <= 0.001:
                     state["manual_mix"] = None
@@ -4790,8 +5101,19 @@ class ControlHandler(BaseHTTPRequestHandler):
                 else:
                     k["active"] = not k["active"]
                 _cancel_keyer_motion(i)
+                _kf_hold(i)             # a manual gesture holds the change in progress (0.23.78)
                 on = k["active"]
             self._reply(200, {{"ok": True, "keyer": i + 1, "active": on}})
+
+        elif self.path == "/keyer/follow":
+            # Automatic ON / OFF from the PGM background (0.23.78) — cf. _kf_post.
+            i = _keyer_idx(body)
+            if i is None:
+                self._reply(400, {{"error": "keyer hors plage (1..%d)" % N_KEYERS}}); return
+            code, rep = _kf_post(i, body)
+            if code == 200:
+                rep["keyer"] = i + 1
+            self._reply(code, rep)
 
         elif self.path == "/keyer/auto":
             # AUTO d'un keyer : fondu vers l'état inverse, sur SA durée (`auto_ms`, ou
@@ -4810,6 +5132,7 @@ class ControlHandler(BaseHTTPRequestHandler):
                     self._reply(200, {{"ok": True, "busy": True, "keyer": i + 1}}); return
                 part = _keyer_part(i)
                 _cancel_keyer_motion(i)
+                _kf_hold(i)
                 if dur <= 0:
                     k["active"] = part["to_active"]
                 else:
@@ -9365,6 +9688,8 @@ while True:
         _lnow = time.time()
         if state["links"]:
             _links_latch(_lnow)        # links (0.23.77): followers latched with their leaders
+        if _KF_ON[0]:
+            _kf_step()                 # keyer follows the background (0.23.78): same frame as the bus
         pgm = state["pgm"]; pvw = state["pvw"]
         trans = state["transition"]
         manual = state["manual_mix"]

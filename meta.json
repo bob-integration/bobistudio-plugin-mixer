@@ -1,7 +1,13 @@
 {
-  "version": "0.23.77",
+  "version": "0.23.78",
   "date": "2026-11-28",
   "changes": {
+    "Keyer automatique selon la source (0.23.78)": [
+      "Keyer ou DSK allumé / éteint automatiquement selon la source du fond PGM de sa M/E (la M/E 1 pour un DSK) : une liste de sources par couche (entrées, « M/E k »), cochée au ⚙ à chaud, persistée (delays.key_follow). Déclencheur = le bus, jamais la remplaçante d'une table de sortie ; un PGM suiveur d'un lien déclenche la règle de ses keyers.",
+      "CUT : la couche change sur la même image que le fond (au latch de la trame et à la fin de chaque requête). AUTO / T-barre (même transition d'un lien comprise) : la couche part avec la transition, même départ, même durée, en entrée comme en sortie ; déjà dans le bon état, rien. Un geste à la main (ON AIR, AUTO, cochée dans la transition, TIE) tient jusqu'au prochain changement du fond. Activer la règle ne bouge rien : elle agit au prochain changement.",
+      "Interface : ⚙ → rubrique du keyer / du DSK (Actif + sources) ; au pupitre, puce AUTO (catalogue, ctl-push--led) sous la durée de la couche.",
+      "Macros : keyer_follow_on / toggle / add / remove / set et dsk_follow_* (option me) ; états me.<k>.keyer.<n>.auto et me.1.dsk.<n>.auto ; arbre de paramètres « automatique » par keyer, DSK et keyer de M/E k. Sans règle active : chemin et octets de 0.23.77."
+    ],
     "Liens de bus et tables de substitution (0.23.77)": [
       "Tables nommées du mélangeur : lignes source → remplaçante (entrées, « M/E k », noir) et, par table, ce que donne une source absente sur un lien : même source, ne bouge pas, noir. POST /tables, à chaud, persisté.",
       "Liens de bus (meneur → suiveur, table optionnelle) sur PGM, PVW, fill et key des keyers et des DSK : le suiveur change sur la même image (propagé au latch de la trame et à la fin de chaque requête) ; un suiveur a un seul meneur, chaînes permises, boucle refusée (409 link_cycle nommée) ; un choix à la main tient jusqu'au prochain changement du meneur ; AUTO et T-barre d'un PGM meneur par lien : coupe à la fin ou même transition (même départ, durée et préréglage). POST /links, à chaud, persisté.",

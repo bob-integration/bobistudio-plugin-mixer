@@ -458,6 +458,28 @@ Macros : activer / couper un lien, changer sa table, modifier une ligne de table
 `link.<n>.table`. Entre deux mélangeurs, un déclencheur « quand le PGM de A change » lance sur B « PGM au
 travers de la table ISO » : quelques dizaines de ms, pas la même image garantie.
 
+## Keyer automatique selon la source (0.23.78)
+
+Un keyer (de n'importe quelle M/E) ou un DSK peut porter une **liste de sources** : quand la source du
+**fond PGM** de sa M/E change (la M/E 1 pour un DSK), il s'allume si la nouvelle source est cochée, s'éteint
+sinon. C'est le **bus** qui compte, jamais la remplaçante d'une table de sortie ; un PGM suiveur d'un lien
+qui change déclenche la règle de ses keyers.
+
+- **CUT** : le keyer change sur la même image que le fond.
+- **AUTO, T-barre** : le keyer part avec la transition, sur la même durée, en entrée comme en sortie (comme
+  s'il était coché dans la transition). Déjà dans le bon état, rien ne bouge.
+- **Geste à la main** (ON AIR, AUTO du keyer, le cocher dans la transition, TIE d'un DSK) : il tient jusqu'au
+  prochain changement de source du fond, puis la règle reprend.
+- Activer la règle ne bouge rien tout de suite : elle agit au prochain changement.
+
+Réglage dans **⚙**, rubrique du keyer ou du DSK : **Actif** et les sources cochées, à chaud, persistés. Au
+pupitre, la puce **AUTO** sous la durée de la couche dit que la règle est active (un appui la coupe ou la
+rétablit). Liste vide ou règle coupée : comportement de 0.23.77.
+
+Macros : activer / couper / basculer, ajouter ou retirer une source, poser la liste (« 0, 2, me2 »,
+sources numérotées à partir de 0 comme sur PGM), option `me`. États : `me.<k>.keyer.<n>.auto`,
+`me.1.dsk.<n>.auto`. Arbre de paramètres : « automatique » de chaque keyer et DSK.
+
 ## Diagnostic
 
 - `GET :8082/preview.png` renvoie une image fixe du PGM courant — utile pour vérifier l'état

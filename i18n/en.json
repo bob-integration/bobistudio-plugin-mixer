@@ -698,5 +698,12 @@
   "plugin.mixer.lk_table_users": "Used by: {u}",
   "plugin.mixer.lk_tables": "Tables",
   "plugin.mixer.lk_tables_help": "One row = a source and its replacement. A table serves links and outputs.",
-  "plugin.mixer.lk_tables_none": "No table."
+  "plugin.mixer.lk_tables_none": "No table.",
+  "plugin.mixer.kf_chip": "AUTO",
+  "plugin.mixer.kf_chip_tip": "{k}: automatic from the PGM background source ({s}) — touch to switch it on or off",
+  "plugin.mixer.kf_title": "Automatic from the source",
+  "plugin.mixer.kf_on": "On",
+  "plugin.mixer.kf_sources": "Sources that switch it on",
+  "plugin.mixer.kf_help": "When the PGM background source changes, this keyer goes on if it is ticked, off otherwise — on a CUT on the same frame, with the AUTO or the T-bar. A gesture by hand holds until the next change.",
+  "plugin.mixer.kf_help_dsk": "When M/E 1’s PGM background source changes, this DSK goes on if it is ticked, off otherwise — on a CUT on the same frame, with the AUTO or the T-bar. A gesture by hand holds until the next change."
 }

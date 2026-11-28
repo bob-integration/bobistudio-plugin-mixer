@@ -51,6 +51,7 @@ window.MXLPlugins.mixer = (function () {
     // mélangeur (SCOPE = identité d'instance si le shell la donne, sinon le vmid). Masquées par défaut.
     let SCOPE = null, rowPrefs = {};
     let legacyEngine = false, lastTypes = '', lastPresets = '';
+    let kfSigLast = '';                // automatique selon la source (0.23.78), cf. kfSig
     // Cadence CONFIGURÉE du mélangeur (`frame_rate` de /state, 0.23.19) : les durées s'affichent et se
     // saisissent en secondes:images. 0 = moteur plus ancien → millisecondes, comme avant.
     let frameRate = 0, autoTypeOk = false;
@@ -520,6 +521,7 @@ window.MXLPlugins.mixer = (function () {
         if(sideKeyer>=keyers.length) sideKeyer=0;
         if(sideDsk>=dsks.length) sideDsk=0;
         lastTypes=layers.map(k=>k.type+'|'+(k.url||'')).join(',');
+        kfSigLast=kfSig();
         lastPresets=JSON.stringify(s.keyer_presets||null);
         if(s.next_targets) targets=targetsFromState(s.next_targets);
         const n=busN(s), pgm=s.pgm, pvw=s.pvw, nT=busTotal(s);
@@ -1666,7 +1668,7 @@ window.MXLPlugins.mixer = (function () {
             ${legacy?`<p class="meta">${esc(T('plugin.mixer.k_legacy','Le moteur déployé ne connaît qu\'un keyer, sans découpe : redéployez le conteneur pour les keyers linear et luma.'))}</p>`:''}
             ${dskNote}
             ${dveSurfaceHtml()}
-            ${keyerDetailHtml(s,k,i,legacy)}
+            ${keyerDetailHtml(s,k,i,legacy)}${kfSideHtml(s,k,i,dsk)}
             ${dsk||k.type==='web'?'':rowPrefsHtml(k,i,legacy,'side')}
             ${tools}${presetsHtml}
             ${(!legacy&&!modern)?`<p class="meta">${esc(T('plugin.mixer.k_presets_stale','Copier/coller et sauvegardes de keyer : redéployez le conteneur.'))}</p>`:''}`;
@@ -1824,7 +1826,9 @@ window.MXLPlugins.mixer = (function () {
                     pattern_border_soft_in:k.pattern_border_soft_in??d.pattern_border_soft_in,
                     pattern_border_soft_out:k.pattern_border_soft_out??d.pattern_border_soft_out,
                     // couche web (0.23.52) : page, état de son onglet ; DSK : lien (tie)
-                    url:k.url||'', web:k.web||null, tie:!!k.tie};
+                    url:k.url||'', web:k.web||null, tie:!!k.tie,
+                    // automatique selon la source du fond PGM (0.23.78) : absent d'un moteur plus ancien
+                    follow:k.follow===undefined?undefined:!!k.follow, follow_sources:Array.isArray(k.follow_sources)?k.follow_sources:[]};
         }
     }
     function targetsFromState(nt){
@@ -1911,6 +1915,36 @@ window.MXLPlugins.mixer = (function () {
             ${btn('fill', lin?T('plugin.mixer.k_fill','Fill'):T('plugin.mixer.k_source','Source'), T('plugin.mixer.k_row_fill_tip','Afficher au pupitre la rangée de sources de ce keyer'))}
             ${lin?btn('key', T('plugin.mixer.k_key','Key'), T('plugin.mixer.k_row_key_tip','Afficher au pupitre la rangée key de ce keyer (linear)')):''}</div>`;
     }
+    // ─── AUTOMATIQUE SELON LA SOURCE (0.23.78, décisions de Cyril du 28/11) ───────────────────────
+    // Une liste de sources par couche, cochée ICI (⚙, rubrique du keyer ou du DSK) : quand le fond PGM
+    // de sa M/E (la M/E 1 pour un DSK) change, la couche s'allume si la nouvelle source est cochée,
+    // s'éteint sinon — au CUT, et avec l'AUTO ou la T-barre. Au pupitre, seulement la puce AUTO de la
+    // couche (rien tant qu'aucune source n'est cochée : pupitre de 0.23.77 à l'octet).
+    function kfName(i){ return kName(i); }
+    function kfChipHtml(k,i){
+        if(!k||k.follow===undefined||!(k.follow_sources||[]).length) return '';
+        const tip=T('plugin.mixer.kf_chip_tip','{k} : automatique selon la source du fond PGM ({s}) — toucher pour l’activer ou le couper')
+            .replace('{k}',kfName(i)).replace('{s}',k.follow_sources.map(srcName).join(', '));
+        return `<button type="button" role="switch" class="ctl-push ctl-push--led ctl-push--small mx-kf-chip" data-kact="kfon" data-k="${i}"
+            aria-pressed="${k.follow?'true':'false'}" title="${esc(tip)}" aria-label="${esc(tip)}"><span class="ctl-led"></span>${esc(T('plugin.mixer.kf_chip','AUTO'))}</button>`;
+    }
+    function kfSideHtml(s,k,i,dsk){
+        if(!k||k.follow===undefined) return '';
+        const me=dsk?1:meCur, sel=new Set((k.follow_sources||[]).map(String));
+        const items=srcItems(s,me);
+        const btns=items.map(it=>{
+            const v=String(it.v), lab=srcName(it.v), wired=Number.isInteger(it.v)?(xpInputs[it.v]||''):'';
+            return `<button type="button" role="switch" class="ctl-push ctl-push--led ctl-push--small" data-kact="kfsrc" data-k="${i}" data-v="${esc(v)}"
+                aria-pressed="${sel.has(v)?'true':'false'}" title="${esc(wired?lab+' '+wired:lab)}"><span class="ctl-led"></span>${esc(lab)}</button>`;
+        }).join('');
+        const help=dsk?T('plugin.mixer.kf_help_dsk','Quand la source du fond PGM de la M/E 1 change : ce DSK s’allume si elle est cochée, s’éteint sinon — au CUT sur la même image, avec l’AUTO ou la T-barre. Un geste à la main tient jusqu’au prochain changement.')
+            :T('plugin.mixer.kf_help','Quand la source du fond PGM change : ce keyer s’allume si elle est cochée, s’éteint sinon — au CUT sur la même image, avec l’AUTO ou la T-barre. Un geste à la main tient jusqu’au prochain changement.');
+        return `<div class="mx-k-row mx-kf"><span class="mx-preset-section-label">${esc(T('plugin.mixer.kf_title','Automatique selon la source'))}</span>
+                <button type="button" role="switch" class="ctl-push ctl-push--led ctl-push--small" data-kact="kfon" data-k="${i}" aria-pressed="${k.follow?'true':'false'}"><span class="ctl-led"></span>${esc(T('plugin.mixer.kf_on','Actif'))}</button></div>
+            <div class="mx-k-row mx-kf-srcs" role="group" aria-label="${esc(T('plugin.mixer.kf_sources','Sources qui l’allument'))}">${btns}</div>
+            <p class="meta">${esc(help)}</p>`;
+    }
+    function kfSig(){ return JSON.stringify(layers.map(k=>[k.follow===undefined?null:!!k.follow,(k.follow_sources||[]).map(String)])); }
     function keyerRowsHtml(rows,n){
         return rows.length?`<div class="mx-keyer-rows">${rows.map(r=>busRowHtml(r,n)).join('')}</div>`:'';
     }
@@ -1962,7 +1996,7 @@ window.MXLPlugins.mixer = (function () {
                 title="${esc(T('plugin.mixer.k_auto_tip','Fondu du keyer sur sa propre durée'))}"><span class="ctl-bus-cap">${esc(name)}<small>AUTO</small></span></button>`;
             const dur=legacyEngine?'<span></span>':`<span class="ctl-readout ctl-readout--panel mx-kdur" data-kdur="${i}" title="${esc(T('plugin.mixer.k_rate','Durée AUTO'))}"><b>${esc(fmtDur(k.auto_ms??500))}</b>${
                 autoTypeOk?`<span class="ctl-unit" data-kmode="${i}">${esc(autoModeLabel(k.auto_mode))}</span>`:''}</span>`;
-            return {air,auto,dur};
+            return {air,auto,dur,kf:kfChipHtml(k,i)};
         });
         // Moteur d'avant 0.23.52 : l'habillage, une bascule seule, en bout de rangée des keyers.
         const dsk={air:`<button type="button" id="mx-dsk-toggle-btn" class="ctl-bus ctl-bus--panel" data-bus="dsk"
@@ -1971,7 +2005,7 @@ window.MXLPlugins.mixer = (function () {
         const all=dskEngine?cols:cols.concat([dsk]);
         const right=`<div class="mx-take-keys" role="group" aria-label="${esc(T('plugin.mixer.keyers_indep','Keyers indépendants'))}">
                 <span class="mx-preset-section-label">${esc(T('plugin.mixer.keyers_indep','Keyers indépendants'))}</span>
-                <div class="mx-keys-grid">${all.map(c=>`<div class="mx-kcol">${c.air}${c.auto}${c.dur}</div>`).join('')}</div>
+                <div class="mx-keys-grid">${all.map(c=>`<div class="mx-kcol">${c.air}${c.auto}${c.dur}${c.kf||''}</div>`).join('')}</div>
             </div>`;
         return `<div class="mx-take" role="group" aria-label="${esc(T('plugin.mixer.transition_aria','Transition'))}">${left}${right}${nMes>1&&meCur!==1?'':dskRowHtml()}</div>`;
     }
@@ -1991,11 +2025,12 @@ window.MXLPlugins.mixer = (function () {
                 tie:`<button type="button" class="ctl-bus ctl-bus--panel" data-bus="pvw" data-dact="tie" data-d="${j}"
                     aria-pressed="${d.tie?'true':'false'}" aria-label="${esc(name+' TIE')}"
                     title="${esc(T('plugin.mixer.dsk_tie_tip','Lié : entre ou sort avec la prochaine transition du fond'))}"><span class="ctl-bus-cap">${esc(name)}<small>TIE</small></span></button>`,
-                dur:`<span class="ctl-readout ctl-readout--panel mx-kdur" data-ddur="${j}" title="${esc(T('plugin.mixer.k_rate','Durée AUTO'))}"><b>${esc(fmtDur(d.auto_ms??500))}</b></span>`};
+                dur:`<span class="ctl-readout ctl-readout--panel mx-kdur" data-ddur="${j}" title="${esc(T('plugin.mixer.k_rate','Durée AUTO'))}"><b>${esc(fmtDur(d.auto_ms??500))}</b></span>`,
+                kf:kfChipHtml(d,keyers.length+j)};
         });
         return `<div class="mx-take-dsks" role="group" aria-label="${esc(T('plugin.mixer.dsk_row','DSK'))}">
                 <span class="mx-preset-section-label">${esc(T('plugin.mixer.dsk_row','DSK'))}</span>
-                <div class="mx-keys-grid">${cols.map(c=>`<div class="mx-kcol">${c.air}${c.auto}${c.tie}${c.dur}</div>`).join('')}</div>
+                <div class="mx-keys-grid">${cols.map(c=>`<div class="mx-kcol">${c.air}${c.auto}${c.tie}${c.dur}${c.kf||''}</div>`).join('')}</div>
             </div>`;
     }
     function dskStripRefresh(){
@@ -2297,7 +2332,16 @@ window.MXLPlugins.mixer = (function () {
         else if(act==='psave') keyerPresetSave(i);
         else if(act==='recall') keyerPresetRecall(i, el&&el.dataset.name);
         else if(act==='pdelete') keyerPresetDelete(el&&el.dataset.name);
+        else if(act==='kfon'){ k.follow=!k.follow; kfRefresh(); keyerPost('follow',{keyer:i+1, on:k.follow}); }
+        else if(act==='kfsrc'){
+            const raw=el&&el.dataset.v; if(raw==null) return;
+            const v=/^\d+$/.test(raw)?parseInt(raw,10):raw, has=(k.follow_sources||[]).map(String).includes(raw);
+            k.follow_sources=has?k.follow_sources.filter(x=>String(x)!==raw):(k.follow_sources||[]).concat([v]);
+            renderSideKeyer(); keyerPost('follow',has?{keyer:i+1, remove:v}:{keyer:i+1, add:v});
+        }
     }
+    // Puces AUTO et interrupteurs du ⚙ (0.23.78) : état allumé, sans refaire la page.
+    function kfRefresh(){ layers.forEach((k,i)=>{ $all(`[data-kact="kfon"][data-k="${i}"]`).forEach(b=>b.setAttribute('aria-pressed',k.follow?'true':'false')); }); }
 
     // ─── Entrées & délais ─────────────────────────────────
     function setView(v){
@@ -2557,6 +2601,8 @@ window.MXLPlugins.mixer = (function () {
            || freshL.map(k=>k.type+'|'+(k.url||'')).join(',')!==lastTypes){ renderEditor(s); return; }
         if(dveBusy()) dveKeepLocal(freshL);     // un geste de CE poste en cours : sa géométrie ne saute pas
         keyers=fresh; dsks=freshD; layers=keyers.concat(dsks); keyer=keyers[0]||defaultKeyer(); keyerRefreshActiveUi(); keyerStripRefresh();
+        // Automatique selon la source (0.23.78) changé ailleurs (macro, autre poste) : puce et ⚙ suivent.
+        if(kfSig()!==kfSigLast){ kfSigLast=kfSig(); renderEditor(s); return; }
         dveDraw(); dveKnobsSync();               // surface et rotatifs suivent l'état (macro, pupitre, autre poste)
         webStatusRefresh();
         busRefresh(s);
@@ -3418,6 +3464,10 @@ window.MXLPlugins.mixer = (function () {
         // Liens de bus et tables (0.23.77) : tables (brouillon local, enregistrées entières), liens, table de sortie, puce LIEN.
         lkTblNew,lkTblCancel,lkTblField,lkRowAdd,lkRowSet,lkRowDel,lkTblSave,lkTblDel,lkLinkField,lkLinkToggle,lkLinkDel,lkNewField,lkLinkAdd,lkOutTable,
         linkChipHtml,busLabel,
+        // Automatique selon la source (0.23.78) : puce AUTO du pupitre, bloc du ⚙ (gardes).
+        kfChipHtml,kfSideHtml,
+        // Relire /state maintenant (gardes, pupitres) : même chemin que l'interrogation.
+        refresh:()=>fetchState(),
         // Changement d'un champ de keyer (type, input, key_input, ccolor) : même chemin que les champs.
         keyerField:(i,act,v)=>keyerSelect(i,act,v),
         // Geste de keyer par son nom (onair, auto, clean, edit, rowfill, rowkey, copy, paste, psave,
