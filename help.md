@@ -236,8 +236,11 @@ interne (côté fond) et externe (côté fill, qui remplace alors la douceur du 
 là où il se trouve.
 
 Coût indicatif en 1080p 4:2:2 8 bits, un keyer plein cadre, un cœur : motif ≈ 3 ms par image (≈ 8 ms
-pendant un fondu), chroma ≈ 9 ms (comparable au luma) ; en 10 bits avec débordement, le chroma est plus
-cher (≈ 15 ms).
+pendant un fondu). Chroma, linear et luma passent par un noyau C (0.23.73, image bobi-compute ≥ 0.85) :
+découpe et composite en une passe, environ trois fois moins cher que le calcul numpy d'avant pour le
+chroma, deux fois pour le linear — mesure de référence au banc à venir. Sur une image plus ancienne, le
+calcul numpy reste utilisé (chroma ≈ 9 à 12 ms, plus en 10 bits avec débordement) et `/state.mvk_key`
+vaut `false`.
 
 Pour tous les types : **masque** (fractions retirées à gauche, à droite, en haut, en bas) et
 **fly** (position X/Y, taille).

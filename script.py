@@ -117,6 +117,11 @@ def set_log_level(niveau):
 # le repli EST l'ancien code, chaque call-site le garde intact. Pas de chemin GPU dans le mixer
 # (contrairement au multiview) : gate simple sur la disponibilité de la lib.
 _MVK = bool(getattr(bobimxl, "mvk_available", lambda: False)())
+# Keyers à DÉCOUPE en C (0.23.73, libbobi_mvk ABI 8, image bobi-compute ≥ 0.85) : chroma et linear/luma,
+# découpe + composite en une passe par bande (cf. _sl_chroma_band). Publié à part : sur une image plus
+# vieille, `mvk` vaut True mais les keyers retombent sur numpy — chaque appel refusé est COMPTÉ
+# (loop_timing.kernels, colonne False), jamais silencieux.
+_MVK_KEY = _MVK and bool(getattr(bobimxl, "mvk_has_key", lambda: False)())
 
 # Nombre d'entrées : 1..MAX_INPUTS. Les slots ne sont PAS ouverts en permanence — `ensure_input`
 # n'ouvre que le PGM, le PVW, le keyer et la destination d'une transition (4 lectures max par
@@ -2007,6 +2012,7 @@ metrics = {{"fps": 0.0, "frame_index": 0, "pgm": 0, "pvw": 1 if N_INPUTS > 1 els
            "wipe_waits": {{"count": 0, "max_ms": 0.0, "last_ms": 0.0, "fallbacks": 0}},
            # Kernel compose fusionné C (transitions on-air) — cf. gate _MVK plus haut.
            "mvk": _MVK, "mvk_threads": (getattr(bobimxl, "mvk_threads", lambda: 0)() if _MVK else 0),
+           "mvk_key": _MVK_KEY,
            # Config écrêtée (jamais silencieuse) — None = config saine.
            "n_inputs": N_INPUTS, "config_warning": CONFIG_WARNING}}
 
@@ -2244,6 +2250,7 @@ def _state_doc():
     # Temps perdu par la boucle PGM (0.23.69) — HORS du verrou d'état, que la boucle prend au latch :
     # même objet que :8080 (cf. TEMPS PERDU PAR LA BOUCLE PGM).
     s["loop_timing"] = _lt_report()
+    s["mvk_key"] = _MVK_KEY          # keyers à découpe en C (0.23.73) ; False = repli numpy
     s["rt_priority"] = _rt_published()["rt_priority"]
     return s
 
@@ -4083,7 +4090,8 @@ def _lt_wrap_native(mod):
     done = []
     if not LT_ON:
         return done
-    for nm in ("mvk_mixf_into", "mvk_mixmap_into", "mvk_place_into", "mvk_blend_into"):
+    for nm in ("mvk_mixf_into", "mvk_mixmap_into", "mvk_place_into", "mvk_blend_into",
+               "mvk_kchroma_y_into", "mvk_kchroma_c_into", "mvk_klin_y_into", "mvk_klin_c_into"):
         f = getattr(mod, nm, None)
         if f is None or getattr(f, "__wrapped__", None) is not None:
             continue
@@ -5401,10 +5409,11 @@ def _sl_keyer_geom(ks):
     x0 = int(cx - dst_w / 2); y0 = int(cy - dst_h / 2)
     if x0 % 2: x0 -= 1
     if y0 % 2: y0 -= 1
-    ix  = (np.arange(dst_w) * WIDTH  // dst_w)
-    iy  = (np.arange(dst_h) * HEIGHT // dst_h)
-    ix2 = (np.arange(dst_w // _CW) * UV_W // (dst_w // _CW))
-    iy2 = (np.arange(dst_h // _CH) * UV_H // (dst_h // _CH))
+    # int32 (0.23.73) : le type des noyaux C (mvk_place, keyers) — plus de conversion par bande.
+    ix  = (np.arange(dst_w) * WIDTH  // dst_w).astype(np.int32)
+    iy  = (np.arange(dst_h) * HEIGHT // dst_h).astype(np.int32)
+    ix2 = (np.arange(dst_w // _CW) * UV_W // (dst_w // _CW)).astype(np.int32)
+    iy2 = (np.arange(dst_h // _CH) * UV_H // (dst_h // _CH)).astype(np.int32)
     m = ks.get("mask") or dict()
     ml = _even_down(int(round(float(m.get("left", 0.0)) * dst_w)))
     mr = _even_down(int(round(float(m.get("right", 0.0)) * dst_w)))
@@ -5430,6 +5439,8 @@ def _sl_keyer_geom(ks):
                 iy=iy, iy2=iy2,
                 # colonnes VISIBLES précalculées (crop gauche/droite intégré à l'index)
                 ixv=ixv, ix2v=ix2v,
+                # colonne luma PAIRE de chaque échantillon chroma visible (alpha chroma d'un linear)
+                ixk=np.ascontiguousarray(ixv[::_CW]),
                 # colonnes CONSÉCUTIVES (échelle 1, cas courant d'un linear/luma plein cadre) :
                 # la lecture du source devient une simple vue, sans copie (cf. _gather)
                 xcon=_consecutive(ixv), x2con=_consecutive(ix2v),
@@ -5621,13 +5632,39 @@ def _sl_chroma_band(py, pu, pv, F, g, ct, a, b):
     ca2 = max(a // _CH, g["out_y0"] // _CH); cb2 = min(b // _CH, g["out_y1"] // _CH)
     if a2 >= b2 and ca2 >= cb2:
         return
+    x0o = g["out_x0"]; x1o = g["out_x1"]
+    cx0 = x0o // _CW; cx1 = x1o // _CW
+    # Noyau C (0.23.73) : découpe + composite en UNE passe par plan, mêmes octets. Luma et chroma sont
+    # tentés SÉPARÉMENT : un refus (rien écrit) ne renvoie au numpy que la partie refusée.
+    y_done = a2 >= b2
+    c_done = ca2 >= cb2
+    if _MVK:
+        tab = ct["alpha"] if _DEEP else ct["packed"]
+        sh = BIT_DEPTH - 8 if _DEEP else 0
+        try:
+            if not y_done:
+                y_done = bobimxl.mvk_kchroma_y_into(
+                    py[a2:b2, x0o:x1o], F["y"], F["u"], F["v"], g["iy"][a2 - g["y0"]:b2 - g["y0"]],
+                    g["ixv"], _CW, _CH, tab, sh) is True
+        except Exception:
+            pass
+        try:
+            if not c_done:
+                c_done = bobimxl.mvk_kchroma_c_into(
+                    pu[ca2:cb2, cx0:cx1], pv[ca2:cb2, cx0:cx1], F["u"], F["v"],
+                    g["iy2"][ca2 - g["y0"] // _CH:cb2 - g["y0"] // _CH], g["ix2v"], tab,
+                    ct.get("du"), ct.get("dv"), sh, _MAXV) is True
+        except Exception:
+            pass
+        if y_done and c_done:
+            return
     rl = src_c = None
     rr = []; cc = []
-    if a2 < b2:
+    if not y_done:
         sr = g["iy"][a2 - g["y0"]:b2 - g["y0"]]
         rl = sr // _CH; cl = g["ixv"] // _CW
         rr += [int(rl[0]), int(rl[-1])]; cc += [int(cl[0]), int(cl[-1])]
-    if ca2 < cb2:
+    if not c_done:
         src_c = g["iy2"][ca2 - g["y0"] // _CH:cb2 - g["y0"] // _CH]
         rr += [int(src_c[0]), int(src_c[-1])]
         cc += [int(g["ix2v"][0]), int(g["ix2v"][-1])]
@@ -5640,7 +5677,6 @@ def _sl_chroma_band(py, pu, pv, F, g, ct, a, b):
         B = np.take(ct["packed"], idx).view(np.uint8).reshape(idx.shape + (4,))   # x86 : petit-boutiste
         A = np.ascontiguousarray(B[..., 0])
         CU = B[..., 1]; CV = B[..., 2]
-    x0o = g["out_x0"]; x1o = g["out_x1"]
     if rl is not None:
         am = _gather(A, rl - R0, cl - C0, False)
         _blend8(py[a2:b2, x0o:x1o], _gather(F["y"], sr, g["ixv"], g["xcon"]), am)
@@ -5648,7 +5684,6 @@ def _sl_chroma_band(py, pu, pv, F, g, ct, a, b):
         return
     rc = src_c - R0; ccol = g["ix2v"] - C0
     mc = _gather_c(A, rc, ccol, g["x2con"])
-    cx0 = x0o // _CW; cx1 = x1o // _CW
     if CU is not None:
         for P, C in ((pu, CU), (pv, CV)):
             _blend8(P[ca2:cb2, cx0:cx1], _gather_c(C, rc, ccol, g["x2con"]), mc)
@@ -5857,20 +5892,42 @@ def _sl_keyer_alpha_band(py, pu, pv, F, KS, g, lut, a, b):
         return
     x0o = g["out_x0"]; x1o = g["out_x1"]
     sr = g["iy"][a2 - g["y0"]:b2 - g["y0"]]
-    ky = _gather(KS["y"], sr, g["ixv"], g["xcon"])
-    am = ky if lut is _LUT_IDENT else np.take(lut, ky, mode="clip")    # (lignes, colonnes) uint8
-    fy = ky if KS is F else _gather(F["y"], sr, g["ixv"], g["xcon"])
-    _blend8(py[a2:b2, x0o:x1o], fy, am)
     ca2 = max(a // _CH, g["out_y0"] // _CH); cb2 = min(b // _CH, g["out_y1"] // _CH)
-    if ca2 >= cb2:
-        return
-    src_c = g["iy2"][ca2 - g["y0"] // _CH:cb2 - g["y0"] // _CH]
     cx0 = x0o // _CW; cx1 = x1o // _CW
+    src_c = g["iy2"][ca2 - g["y0"] // _CH:cb2 - g["y0"] // _CH] if ca2 < cb2 else None
     # alpha de chaque échantillon chroma : la ligne luma de sa rangée, la colonne luma paire
-    mc = np.ascontiguousarray(am[ca2 * _CH - a2::_CH, ::_CW][:cb2 - ca2, :cx1 - cx0])
+    krows = g["iy"][ca2 * _CH - g["y0"]:cb2 * _CH - g["y0"]:_CH] if src_c is not None else None
+    kcols = g["ixk"][:cx1 - cx0]
+    # Noyau C (0.23.73) : lecture du key, table, composite en UNE passe par plan, mêmes octets ; luma
+    # et chroma tentés SÉPARÉMENT (un refus n'a rien écrit, seul ce qui est refusé passe au numpy).
+    y_done = False
+    c_done = src_c is None
+    if _MVK:
+        try:
+            y_done = bobimxl.mvk_klin_y_into(py[a2:b2, x0o:x1o], F["y"], KS["y"], sr, g["ixv"],
+                                             lut) is True
+        except Exception:
+            pass
+        try:
+            if not c_done:
+                c_done = bobimxl.mvk_klin_c_into(pu[ca2:cb2, cx0:cx1], pv[ca2:cb2, cx0:cx1],
+                                                 F["u"], F["v"], KS["y"], src_c, g["ix2v"],
+                                                 krows, kcols, lut) is True
+        except Exception:
+            pass
+        if y_done and c_done:
+            return
+    if not y_done:
+        ky = _gather(KS["y"], sr, g["ixv"], g["xcon"])
+        am = ky if lut is _LUT_IDENT else np.take(lut, ky, mode="clip")    # (lignes, colonnes) uint8
+        fy = ky if KS is F else _gather(F["y"], sr, g["ixv"], g["xcon"])
+        _blend8(py[a2:b2, x0o:x1o], fy, am)
+    if c_done:
+        return
+    kc = _gather(KS["y"], krows, kcols, False)
+    mc = np.ascontiguousarray(kc if lut is _LUT_IDENT else np.take(lut, kc, mode="clip"))
     for P, S in ((pu, F["u"]), (pv, F["v"])):
         _blend8(P[ca2:cb2, cx0:cx1], _gather(S, src_c, g["ix2v"], g["x2con"]), mc)
-
 
 def _planes_of(buf):
     pl = np.frombuffer(buf, dtype=np.uint8)

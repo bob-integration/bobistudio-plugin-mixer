@@ -1,7 +1,12 @@
 {
-  "version": "0.23.72",
-  "date": "2026-11-23",
+  "version": "0.23.73",
+  "date": "2026-11-28",
   "changes": {
+    "Keyers chroma et linear en C (0.23.73)": [
+      "Le keyer chroma et le keyer linear/luma (keyers amont et DSK) passent par un noyau C (libbobi_mvk ABI 8, image bobi-compute >= 0.85) : la lecture de la table de découpe et le composite sur le PGM se font en une passe par plan et par bande, l'alpha n'est plus construit en mémoire. Le chroma mesurait 11 à 12 ms par image 1080p en numpy (dell-1, 12/11), assez pour faire tomber le mélangeur à 40 i/s avec un DSK linear à l'antenne.",
+      "Même image à l'octet près que le calcul numpy, qui reste le repli. Un repli n'est jamais silencieux : /state et :8080 disent si le noyau est là (`mvk_key`), et chaque appel refusé est compté dans `loop_timing` (colonne False). Sur une image plus ancienne, rien ne change sauf ce compteur.",
+      "Luma et chroma sont tentés séparément : un refus ne renvoie au numpy que le plan refusé, jamais un double mélange."
+    ],
     "Témoin d'échéance (0.23.72)": [
       "La boucle PGM publie le bloc commun `deadline` sur :8080 : une trame est due une période après le début de son tour, un créneau sauté compte aussi. L'orchestrateur le relève : un mélangeur Dédié n'est garanti que s'il n'a manqué aucune échéance en 24 h."
     ],
