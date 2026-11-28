@@ -1,7 +1,14 @@
 {
-  "version": "0.23.79",
+  "version": "0.23.80",
   "date": "2026-11-29",
   "changes": {
+    "Onglet Réglages plein écran (0.23.80)": [
+      "Troisième onglet « Réglages », à côté d'Exploitation et d'Entrées & délais (variante A choisie par Cyril le 29/11 : « un accès simple et toujours au même endroit ») : à gauche une colonne fixe de zones — un groupe par M/E dans l'ordre (TRANS, KEY1..n), Aval (DSK1..n), Sorties (une touche par sortie), Tout le mélangeur (Liens et tables, Tally, Structure ↻ qui ouvre l'assistant, avec le droit de déployer) ; chaque touche dit l'état (point rouge : à l'antenne ; « A » : automatique selon la source ; ambre : page affichée), légende en bas. À droite la page de la zone, avec son repère (« M/E 2 » / « tout le mélangeur ») et son fil (« M/E 1 › Keyer 1 »).",
+      "La page n'est pas un second formulaire : ce sont les sections MÊMES du panneau Réglages de l'Exploitation (sideSecsHtml), montées dans l'onglet tant qu'il est affiché et seulement là (mêmes ids, mêmes gestes, mêmes appels) ; la zone règle ce que le panneau réglerait (M/E visé, rubrique, keyer, DSK) et les valeurs du pupitre sont rendues en quittant l'onglet : Exploitation et panneau inchangés à l'octet (empreinte 0.23.79).",
+      "« Suivre le pupitre » (coché par défaut, préférence du poste) : toucher un keyer, la transition ou un DSK en Exploitation, ou dans un banc compact, fait afficher sa page dans l'onglet.",
+      "Catalogue : touche de navigation à voyants ctl-push--nav (taille fixe, 44 px, aria-current, ctl-push__air, ctl-push__auto) dans static/css/controls.css. Étroit (≤ 900 px) : la colonne passe en haut et défile seule.",
+      "Gardes : tests/verif_mixer_reglages_onglet.js (19 mutations mordent) ; tests/verif_mixer_liens.py rendu stable (garde de temps PVW_BUDGET_FRAC levée pour toutes les instances)."
+    ],
     "Réglages : M/E visé, T-barre, M/E au masculin (0.23.79)": [
       "Panneau Réglages à plusieurs M/E : l'en-tête dit sur quoi l'on travaille — « M/E k » (étiquette du catalogue, ctl-bus-lab--tag) pour les rubriques qui suivent le M/E du pupitre (Keyers, Sorties : sa matrice, Transitions), « tout le mélangeur » pour les rubriques communes (DSK, Liens, Tally) ; mis à jour au changement de rubrique et de M/E. À 1 M/E : aucun repère, écran inchangé à l'octet (empreinte 0.23.75).",
       "T-barre du pupitre complet : à la hauteur du seul bloc transition (« Transition suivante · état » → LIÉ / durée / AUTO / CUT), alignée en haut sur lui, taille fixe de la piste du catalogue — elle ne s'étire plus sur BGD A / BGD B, les keyers et les DSK. CSS seule (.mx-me en display:contents, order) : HTML inchangé.",

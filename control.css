@@ -442,3 +442,51 @@
 /* Automatique selon la source (0.23.78) : puce AUTO sous la durée de la couche, sources du ⚙ serrées. */
 .mx-kf-chip { align-self:center; }
 .mx-kf-srcs { gap:6px; }
+
+/* ─── Onglet « Réglages » plein écran (0.23.80, variante A de Cyril, 29/11) ─────────────────────
+ * Mise en page seule : à gauche une colonne FIXE de zones (touches du catalogue `ctl-push--nav`, à
+ * taille fixe), à droite la page de la zone — les sections MÊMES du panneau latéral (sideSecsHtml),
+ * dans une carte. Étroit (≤ 900 px, iPad portrait) : la colonne passe en haut, en bande qui défile
+ * seule horizontalement ; la page ne défile jamais en largeur. */
+.mx-set { display:grid; grid-template-columns:max-content minmax(0,1fr); gap:16px; align-items:start; }
+.mx-set-nav { display:flex; flex-direction:column; gap:8px; padding:10px; border:1px solid var(--border-soft);
+    border-radius:6px; background:var(--bg-input); position:sticky; top:8px; align-self:start; }
+.mx-set-nav-keys { display:flex; flex-direction:column; gap:8px; }
+.mx-set-grp { display:flex; flex-direction:column; gap:4px; }
+.mx-set-grp-lab { display:flex; align-items:center; gap:6px; font-family:var(--font-mono); font-size:0.68em; font-weight:700;
+    letter-spacing:0.08em; text-transform:uppercase; color:var(--text-muted); }
+.mx-set-keys { display:grid; grid-template-columns:repeat(3, max-content); gap:4px; }
+.mx-set-keys > .ctl-push--nav-wide { grid-column:span 3; }
+.mx-set-follow { display:flex; align-items:center; gap:8px; min-height:44px; font-size:0.85em; font-weight:600; color:var(--text-strong, var(--text)); }
+.mx-set-legend { display:flex; flex-direction:column; gap:4px; margin-top:4px; font-size:0.75em; color:var(--text-muted); }
+.mx-set-legend > span { display:flex; align-items:center; gap:6px; }
+.mx-set-legend .mx-set-legend-key { --ctl-nav-w:14px; height:12px; min-height:12px; padding:0; pointer-events:none; }
+.mx-set-legend .mx-set-legend-auto { width:14px; text-align:center; }
+.mx-set-legend .mx-set-legend-dot { margin:0 3px; }
+.mx-set-page { min-width:0; display:flex; flex-direction:column; gap:10px; }
+.mx-set-page[hidden], .mx-set-secs[hidden] { display:none; }
+.mx-set-head { display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
+.mx-set-title { margin:0; font-size:1.1em; color:var(--text-strong, var(--text)); }
+.mx-set-head .mx-side-scope { flex:none; font-family:var(--font-mono); font-weight:700; }
+.mx-set-crumb { margin-top:-6px; font-size:0.8em; }
+/* La section affichée = une carte ; sur grand écran ses blocs se rangent en colonnes. */
+.mx-set-page .mx-side-sec:not([hidden]) { display:block; columns:340px auto; column-gap:20px; padding:14px 16px;
+    border:1px solid var(--border-soft); border-radius:6px; background:var(--bg-input); }
+.mx-set-page .mx-side-sec > * { break-inside:avoid; margin-bottom:10px; }
+.mx-set-page .mx-side-sec > table, .mx-set-page .mx-side-sec > .mx-xp-table { column-span:all; }
+.mx-set-page .mx-side-khead { display:none; }       /* la colonne de zones choisit le keyer / le DSK */
+.mx-set-page .mx-overlay-box, .mx-set-page .mx-tally-box { margin-top:0; }
+.mx-set-page .mx-wipe-controls { padding-left:0; margin-left:0; border-left:0; }
+.mx-set-page input[type=number] { width:90px; }
+/* Sortie choisie : sa colonne de la matrice cernée (le rendu de la section n'en sait rien). */
+.mx-set-page .mx-out-sel { outline:2px solid var(--bus-keyer); outline-offset:2px; }
+.mx-set-struct { padding:14px 16px; border:1px solid var(--border-soft); border-radius:6px; background:var(--bg-input);
+    display:flex; flex-direction:column; gap:10px; align-items:flex-start; }
+@media (max-width:900px) {
+    .mx-set { grid-template-columns:minmax(0,1fr); }
+    .mx-set-nav { position:static; flex-direction:row; align-items:flex-start; overflow-x:auto; overscroll-behavior-x:contain;
+        max-width:100%; min-width:0; }
+    .mx-set-nav-keys { flex-direction:row; gap:14px; flex:none; }
+    .mx-set-follow, .mx-set-legend { flex:none; }
+    .mx-set-page .mx-side-sec:not([hidden]) { columns:auto; }
+}

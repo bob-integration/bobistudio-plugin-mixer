@@ -480,6 +480,20 @@ Macros : activer / couper / basculer, ajouter ou retirer une source, poser la l
 sources numérotées à partir de 0 comme sur PGM), option `me`. États : `me.<k>.keyer.<n>.auto`,
 `me.1.dsk.<n>.auto`. Arbre de paramètres : « automatique » de chaque keyer et DSK.
 
+## Onglet Réglages (0.23.80)
+
+Troisième onglet, à côté d'**Exploitation** et d'**Entrées & délais** : tous les réglages en plein écran,
+toujours au même endroit. À gauche, une colonne fixe de zones : un groupe par M/E (**TRANS**,
+**KEY1**…), **Aval** (DSK), **Sorties** (une touche par sortie), **Tout le mélangeur** (liens et tables,
+tally, **Structure ↻**, qui ouvre l'assistant). Un point rouge : à l'antenne ; un **A** : automatique
+selon la source ; la touche ambre : la page affichée. À droite, la page de la zone, avec ce qu'elle
+règle (« M/E 2 » ou « tout le mélangeur ») et son chemin (« M/E 1 › Keyer 1 »).
+
+Ce sont les **mêmes** réglages que le panneau ⚙ de l'Exploitation (mêmes formulaires, mêmes gestes),
+qui reste inchangé. **Suivre le pupitre** (coché par défaut, réglage de ce poste) : toucher un keyer,
+la transition ou un DSK en Exploitation affiche sa page dans l'onglet. Changer de M/E dans l'onglet
+ne change pas le M/E du pupitre.
+
 ## Diagnostic
 
 - `GET :8082/preview.png` renvoie une image fixe du PGM courant — utile pour vérifier l'état

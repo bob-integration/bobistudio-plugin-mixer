@@ -37,7 +37,7 @@ window.MXLPlugins.mixer = (function () {
     // Onglet affiché : exploitation (bus, T-bar) ou mise en place des délais. Préférence locale
     // du poste, jamais une donnée partagée.
     let view = 'ops';
-    try { view = localStorage.getItem('mx-view') === 'delays' ? 'delays' : 'ops'; } catch (_) {}
+    try { const v=localStorage.getItem('mx-view'); view = (v==='delays'||v==='settings') ? v : 'ops'; } catch (_) {}
     let prevTiming = null;   // instantané précédent de inputs_timing → taux de replis récent
     // Panneau latéral de réglages (0.23.16) : ouvert/fermé et keyer choisi, préférences du POSTE.
     let sideOpen = false, sideKeyer = 0;
@@ -544,9 +544,11 @@ window.MXLPlugins.mixer = (function () {
         EL.innerHTML=`<div class="tabs" role="tablist">
                 <button type="button" class="tab${view==='ops'?' active':''}" role="tab" data-view="ops" aria-selected="${view==='ops'}">${esc(T('plugin.mixer.tab_ops','Exploitation'))}</button>
                 <button type="button" class="tab${view==='delays'?' active':''}" role="tab" data-view="delays" aria-selected="${view==='delays'}">${esc(T('plugin.mixer.tab_delays','Entrées & délais'))}</button>
+                <button type="button" class="tab${view==='settings'?' active':''}" role="tab" data-view="settings" aria-selected="${view==='settings'}">${esc(T('plugin.mixer.tab_settings','Réglages'))}</button>
             </div>
             <div id="mx-error-slot"></div>
             <div id="mx-view-delays"${view==='delays'?'':' hidden'}></div>
+            <div id="mx-view-settings"${view==='settings'?'':' hidden'}>${view==='settings'?settingsHtml(s):''}</div>
             <div id="mx-view-ops" class="mx-ops${sideOpen?' side-open':''}"${view==='ops'?'':' hidden'}>
             <div class="mx-desk">${cfgWarn}
             <div class="mx-desk-head">
@@ -567,7 +569,7 @@ window.MXLPlugins.mixer = (function () {
             </div>
             <div class="mx-side-scrim" onclick="__mx.sideClose()" aria-hidden="true"></div>
             <aside class="mx-side" id="mx-side" aria-label="${esc(T('plugin.mixer.side_title','Réglages'))}"${sideOpen?'':' hidden'}>
-                ${sideHtml(s)}
+                ${view==='settings'?'':sideHtml(s)}
             </aside>
             </div>`;
         $all('.tabs [data-view]').forEach(b=>b.addEventListener('click',()=>setView(b.dataset.view)));
@@ -589,6 +591,8 @@ window.MXLPlugins.mixer = (function () {
         dskPreviewStart();
         refreshAtemChip();
         meBanksRender();
+        setNavLast=view==='settings'?setNavKeysHtml():'';
+        setMarkOut();
     }
 
     // ─── Réglages du volet (0.23.44) : rotatifs du CATALOGUE (BobiControls), montés après le rendu ─
@@ -1102,7 +1106,7 @@ window.MXLPlugins.mixer = (function () {
         }
     }
     // Animation : une transition de 2,4 s puis une pause, en boucle, tant que la rubrique est visible.
-    function compVisible(){ const h=$('#mx-comp'); return !!(h&&!h.hidden&&h.offsetParent!==null&&sideOpen&&sideSecCur()==='transitions'); }
+    function compVisible(){ const h=$('#mx-comp'); return !!(h&&!h.hidden&&h.offsetParent!==null&&(sideOpen||view==='settings')&&sideSecCur()==='transitions'); }
     function compStart(){ if(!compRaf&&typeof requestAnimationFrame==='function') compRaf=requestAnimationFrame(compTick); }
     function compTick(now){
         compRaf=0;
@@ -1135,13 +1139,18 @@ window.MXLPlugins.mixer = (function () {
 
     // ─── Panneau latéral ──────────────────────────────────
     function sideHtml(s){
-        const ovlOn=s.overlay_enabled, ovlUrl=s.overlay_url||'';
         return `<div class="mx-side-head">
                 <span class="mx-side-title">${esc(T('plugin.mixer.side_title','Réglages'))}</span>${sideScopeHtml()}
                 <button type="button" class="ctl-push ctl-push--small" onclick="__mx.sideClose()" aria-label="${esc(T('plugin.mixer.side_close','Fermer les réglages'))}">✕</button>
             </div>
             ${sideTabsHtml()}
-            <section class="mx-side-sec" data-sec="keyers" id="mx-side-keyer"${sideSecHidden('keyers')}>${sideKeyerHtml(s)}</section>
+            ${sideSecsHtml(s)}`;
+    }
+    // The settings sections themselves (0.23.80): ONE rendering, mounted either in the Exploitation
+    // side panel or in the full-screen « Réglages » tab — never both at once (same ids, same handlers).
+    function sideSecsHtml(s){
+        const ovlOn=s.overlay_enabled, ovlUrl=s.overlay_url||'';
+        return `<section class="mx-side-sec" data-sec="keyers" id="mx-side-keyer"${sideSecHidden('keyers')}>${sideKeyerHtml(s)}</section>
             <section class="mx-side-sec" data-sec="outputs" id="mx-side-outputs"${sideSecHidden('outputs')}>${sideOutputsHtml(s)}</section>${
             lkEngine?`<section class="mx-side-sec" data-sec="links" id="mx-side-links"${sideSecHidden('links')}>${sideLinksHtml()}</section>`:''}
             <section class="mx-side-sec" data-sec="transitions"${sideSecHidden('transitions')}>
@@ -1226,6 +1235,168 @@ window.MXLPlugins.mixer = (function () {
         return `<div class="ctl-segtabs mx-side-tabs" role="tablist" style="--n:${secs.length};--i:${i}" aria-label="${esc(T('plugin.mixer.side_title','Réglages'))}"><span class="ctl-segtabs-ind" aria-hidden="true"></span>${
             secs.map(([k,l])=>`<button type="button" class="ctl-segtab${k===cur?' on':''}" role="tab" data-sec="${k}"
                 aria-selected="${k===cur}" onclick="__mx.sideSecSet('${k}')">${esc(l)}</button>`).join('')}</div>`;
+    }
+    // ─── « RÉGLAGES » TAB, FULL SCREEN (0.23.80, variant A chosen by Cyril on 29/11) ─────────────────
+    // « Simple access, always at the same place »: a fixed column of zones on the left — one group per
+    // M/E (TRANS, KEY 1..n), « Aval » (DSK 1..n), « Sorties » (one key per output), « Tout le mélangeur »
+    // (links and tables, tally, structure ↻) — and the page of the zone on the right. The page is NOT a
+    // second form: it is sideSecsHtml(), the very sections of the Exploitation side panel, mounted here
+    // while this tab is shown (and only then: same ids, same handlers, same calls). The zone sets what
+    // the panel would set (M/E aimed at, section, keyer, DSK); the desk's own values are put aside on
+    // entering the tab and given back on leaving it, so the Exploitation view never moves.
+    // « Suivre le pupitre » (preference of THIS station, on by default): touching a keyer, a transition
+    // or a DSK on the desk makes the tab show its page.
+    let setZone=null, setFollow=true, setSaved=null, setNavLast='';
+    try { const z=JSON.parse(localStorage.getItem('mx-set-zone')||'null'); if(z&&typeof z==='object'&&typeof z.p==='string') setZone=z; } catch (_) {}
+    try { setFollow=localStorage.getItem('mx-set-follow')!=='0'; } catch (_) {}
+    const SET_SEC={trans:'transitions', key:'keyers', dsk:'dsk', out:'outputs', links:'links', tally:'tally'};
+    function setMeKeyers(k){ const d=meDoc(k); return (d&&Array.isArray(d.keyers))?d.keyers:(k===1?keyers:[]); }
+    function setDsks(){ return (meRaw&&Array.isArray(meRaw.dsks))?meRaw.dsks:dsks; }
+    function setOuts(){ return (meRaw&&Array.isArray(meRaw.outputs))?meRaw.outputs:(outs||[]); }
+    const setAuto=x=>!!(x&&x.follow&&Array.isArray(x.follow_sources)&&x.follow_sources.length);
+    // Zones, in their fixed order: M/E 1..n, Aval, Sorties, Tout le mélangeur.
+    function setGroups(){
+        const g=[];
+        for(let k=1;k<=nMes;k++){
+            const ks=setMeKeyers(k);
+            g.push({id:'me'+k, label:'M/E '+k, me:k, air:nMes>1&&meAirOf(k), keys:[{p:'trans', me:k, lab:'TRANS'}].concat(
+                ks.map((x,i)=>({p:'key', me:k, k:i+1, lab:'KEY'+(i+1), air:!!(x&&x.active), auto:setAuto(x)})))});
+        }
+        const dskE=!!(meRaw&&Array.isArray(meRaw.dsks))||dskEngine;
+        if(dskE){ const ds=setDsks(); if(ds.length) g.push({id:'dsk', label:T('plugin.mixer.set_grp_dsk','Aval'),
+                keys:ds.map((x,j)=>({p:'dsk', k:j+1, lab:'DSK'+(j+1), air:!!(x&&x.active), auto:setAuto(x)}))}); }
+        else g.push({id:'dsk', label:T('plugin.mixer.set_grp_dsk','Aval'), keys:[{p:'dsk', k:1, lab:'DSK', air:!!(meRaw&&meRaw.overlay_enabled)}]});
+        const lkE=!!(meRaw&&Array.isArray(meRaw.links))||lkEngine;
+        const os=setOuts();
+        if(os.length) g.push({id:'out', label:T('plugin.mixer.set_grp_out','Sorties'), keys:os.map(o=>({p:'out', o:o.id, me:o.me||1, lab:o.name}))});
+        else if(setMeKeyers(1).length) g.push({id:'out', label:T('plugin.mixer.set_grp_out','Sorties'), keys:MX_OUTPUTS.map(o=>({p:'out', o:o.id, me:1, lab:o.label}))});
+        g.push({id:'all', label:T('plugin.mixer.set_grp_all','Tout le mélangeur'), keys:(lkE?[{p:'links', lab:T('plugin.mixer.set_links','Liens et tables'), wide:true}]:[]).concat(
+            [{p:'tally', lab:T('plugin.mixer.sec_tally','Tally'), wide:true}, {p:'struct', lab:T('plugin.mixer.set_struct','Structure ↻'), wide:true}])});
+        return g;
+    }
+    const setSame=(a,b)=>!!(a&&b&&a.p===b.p&&(a.me||0)===(b.me||0)&&(a.k||0)===(b.k||0)&&String(a.o==null?'':a.o)===String(b.o==null?'':b.o));
+    // The zone shown: the one chosen (or followed) if it still exists, else KEY 1 of M/E 1, else the first.
+    function setZoneCur(){
+        const all=[].concat(...setGroups().map(g=>g.keys));
+        return all.find(x=>setSame(x,setZone))||all.find(x=>x.p==='key'&&x.me===1&&x.k===1)||all[0]||{p:'tally'};
+    }
+    function setKeyHtml(z,cur){
+        const on=setSame(z,cur), tip=[z.lab].concat(z.air?[T('plugin.mixer.set_air','à l\'antenne')]:[], z.auto?[T('plugin.mixer.set_auto','automatique selon la source')]:[]).join(' · ');
+        return `<button type="button" class="ctl-push ctl-push--nav${z.wide?' ctl-push--nav-wide':''}" data-set-p="${z.p}"${z.me?` data-set-me="${z.me}"`:''}${z.k?` data-set-k="${z.k}"`:''}${z.o!=null?` data-set-o="${esc(z.o)}"`:''}
+            ${on?'aria-current="page" ':''}title="${esc(tip)}" aria-label="${esc(tip)}" onclick="__mx.setGo(${esc(JSON.stringify({p:z.p, me:z.me, k:z.k, o:z.o}))})"><span class="ctl-push__lab">${esc(z.lab)}</span>${
+            z.air?'<span class="ctl-push__air" aria-hidden="true"></span>':''}${z.auto?'<span class="ctl-push__auto" aria-hidden="true">A</span>':''}</button>`;
+    }
+    function setNavKeysHtml(){
+        const cur=setZoneCur();
+        return setGroups().map(g=>`<div class="mx-set-grp" data-set-grp="${g.id}"><span class="mx-set-grp-lab">${esc(g.label)}${g.air?`<span class="ctl-push__air" aria-hidden="true"></span>`:''}</span>
+            <div class="mx-set-keys">${g.keys.map(z=>setKeyHtml(z,cur)).join('')}</div></div>`).join('');
+    }
+    function setNavHtml(){
+        return `<nav class="mx-set-nav" aria-label="${esc(T('plugin.mixer.set_nav','Zones de réglage'))}">
+            <label class="mx-set-follow"><input type="checkbox" class="ios-toggle" id="mx-set-follow"${setFollow?' checked':''} onchange="__mx.setFollowSet(this.checked)">
+                ${esc(T('plugin.mixer.set_follow','Suivre le pupitre'))}</label>
+            <div class="mx-set-nav-keys" id="mx-set-nav-keys">${setNavKeysHtml()}</div>
+            <div class="mx-set-legend">
+                <span><span class="ctl-push ctl-push--nav mx-set-legend-key" aria-current="page" aria-hidden="true"></span>${esc(T('plugin.mixer.set_leg_page','page affichée'))}</span>
+                <span><span class="ctl-push__air mx-set-legend-dot" aria-hidden="true"></span>${esc(T('plugin.mixer.set_leg_air','à l\'antenne'))}</span>
+                <span><b class="ctl-push__auto mx-set-legend-auto" aria-hidden="true">A</b>${esc(T('plugin.mixer.set_leg_auto','automatique selon la source'))}</span>
+            </div></nav>`;
+    }
+    // Title, scope (« M/E k » / « tout le mélangeur », as the side panel says it — only with several
+    // M/E) and trail « M/E 1 › Keyer 1 ».
+    function setHead(z){
+        const all=T('plugin.mixer.set_grp_all','Tout le mélangeur'), aval=T('plugin.mixer.set_grp_dsk','Aval'), so=T('plugin.mixer.set_grp_out','Sorties');
+        const o=z.p==='out'?(setOuts().find(x=>String(x.id)===String(z.o))||MX_OUTPUTS.find(x=>String(x.id)===String(z.o))||{}):null;
+        const r={trans:[T('plugin.mixer.sec_transition','Transition'),'M/E '+z.me],
+            key:[T('plugin.mixer.set_keyer','Keyer {n}').replace('{n}',z.k),'M/E '+z.me],
+            dsk:[dskEngine?T('plugin.mixer.dsk_name','DSK {n}').replace('{n}',z.k):'DSK',aval],
+            out:[T('plugin.mixer.set_output','Sortie {o}').replace('{o}',o&&(o.name||o.label)||''),so],
+            links:[T('plugin.mixer.set_links','Liens et tables'),all], tally:[T('plugin.mixer.sec_tally','Tally'),all],
+            struct:[T('plugin.mixer.set_struct_t','Structure'),all]}[z.p]||['',''];
+        const scopeAll=['dsk','links','tally','struct'].includes(z.p);
+        const scope=nMes>1?(scopeAll?T('plugin.mixer.side_scope_all','tout le mélangeur'):'M/E '+(z.me||1)):'';
+        const tip=scopeAll?T('plugin.mixer.side_scope_all_tip','Ces réglages valent pour tout le mélangeur')
+            :T('plugin.mixer.side_scope_me_tip','Ces réglages s\'appliquent au M/E {k}').replace('{k}',z.me||1);
+        return `<div class="mx-set-head"><h3 class="mx-set-title">${esc(r[0])}</h3>${scope?`<span class="ctl-bus-lab ctl-bus-lab--tag mx-side-scope${scopeAll?' mx-side-scope--all':''}" data-scope="${scopeAll?'all':z.me}" title="${esc(tip)}">${esc(scope)}</span>`:''}</div>
+            <div class="mx-set-crumb meta" id="mx-set-crumb">${esc(r[1])} › ${esc(r[0])}</div>`;
+    }
+    function setStructHtml(){
+        const can=canDo('containers.deploy');
+        return `<section class="mx-set-struct">
+            <p class="meta">${esc(T('plugin.mixer.set_struct_help','Nombre de M/E, de keyers, de DSK et d\'entrées : l\'assistant les règle. ↻ redémarre le mélangeur : l\'antenne est coupée quelques secondes.'))}</p>
+            ${can?`<button type="button" class="ctl-push" onclick="__mx.wizOpen()">${esc(T('plugin.mixer.set_struct_open','Ouvrir l\'assistant'))}</button>`
+                :`<p class="meta">${esc(T('plugin.mixer.set_struct_denied','Réservé aux utilisateurs qui peuvent déployer.'))}</p>`}</section>`;
+    }
+    function settingsHtml(s){
+        const z=setZoneCur(), st=z.p==='struct';
+        return `<div class="mx-set">${setNavHtml()}
+            <div class="mx-set-page" id="mx-set-page" data-set-p="${z.p}"${z.p==='out'?` data-out-sel="${esc(z.o)}"`:''}>${setHead(z)}
+                <div class="mx-set-secs"${st?' hidden':''}>${sideSecsHtml(s)}</div>${st?setStructHtml():''}</div></div>`;
+    }
+    // Apply a zone to what the sections read (M/E aimed at, section, keyer, DSK). Tab shown only.
+    function setApply(z){
+        if(z.me&&z.me!==meCur&&z.me<=nMes){ meCur=z.me; rowPrefs=rowPrefsLoad(); }
+        if(SET_SEC[z.p]) sideSec=SET_SEC[z.p];
+        if(z.p==='key') sideKeyer=Math.max(0,z.k-1);
+        if(z.p==='dsk') sideDsk=Math.max(0,z.k-1);
+    }
+    function setEnter(){
+        if(!setSaved) setSaved={meCur, sideSec, sideKeyer, sideDsk, busPage};
+        setApply(setZoneCur());
+    }
+    function setLeave(){
+        const v=setSaved; setSaved=null; if(!v) return;
+        if(v.meCur!==meCur){ meCur=Math.min(nMes,v.meCur); rowPrefs=rowPrefsLoad(); }
+        sideSec=v.sideSec; sideKeyer=v.sideKeyer; sideDsk=v.sideDsk; busPage=v.busPage;
+    }
+    function setRerender(){ if(meRaw){ state=meView(meRaw,meCur); renderEditor(state); } else if(state) renderEditor(state); }
+    function setGo(z){
+        if(!z||typeof z.p!=='string') return;
+        setZone={p:z.p}; ['me','k','o'].forEach(f=>{ if(z[f]!=null) setZone[f]=z[f]; });
+        try { localStorage.setItem('mx-set-zone', JSON.stringify(setZone)); } catch (_) {}
+        if(view!=='settings') return;
+        setApply(setZoneCur());
+        setRerender();
+        if(z.p==='trans'&&VMID!=null) libLoad();
+    }
+    function setFollowSet(on){ setFollow=!!on; try { localStorage.setItem('mx-set-follow', setFollow?'1':'0'); } catch (_) {} }
+    // A touch on the desk (Exploitation, this station): the zone it belongs to, or null (bus keys, …).
+    function deskZone(t){
+        if(!t||!t.closest) return null;
+        const bank=t.closest('[data-me-bank]'), num=(el,a)=>parseInt(el.getAttribute(a),10);
+        if(bank){
+            const k=num(bank,'data-me-bank'), ka=t.closest('[data-me-kair]');
+            if(ka) return {p:'key', me:k, k:num(ka,'data-me-kair')+1};
+            return t.closest('[data-me-target],[data-me-linked],.btn-dissolve,.btn-cut')?{p:'trans', me:k}:null;
+        }
+        const ky=t.closest('[data-kact][data-k]');
+        if(ky){ const i=num(ky,'data-k'); return i<keyers.length?{p:'key', me:meCur, k:i+1}:{p:'dsk', k:i-keyers.length+1}; }
+        const d=t.closest('[data-dact][data-d]');
+        if(d) return {p:'dsk', k:num(d,'data-d')+1};
+        if(t.closest('#mx-dsk-toggle-btn')) return {p:'dsk', k:1};
+        if(t.closest('.mx-take-main,#mx-tbar,[data-me-linked]')) return {p:'trans', me:meCur};
+        return null;
+    }
+    function onDeskClick(ev){ deskTouch(ev&&ev.target); }
+    function deskTouch(t){
+        if(!setFollow||view!=='ops') return;
+        const z=deskZone(t); if(z) setGo(z);
+    }
+    // Output zone: its column of the matrix outlined, after the (shared) section is drawn.
+    function setMarkOut(){
+        if(view!=='settings') return;
+        const z=setZoneCur(); if(z.p!=='out') return;
+        const o=String(z.o);
+        $all('#mx-set-page [data-out], #mx-set-page [data-out-tally]').forEach(b=>{
+            const d=b.dataset||{}, on=(d.out!=null?String(d.out):String(d.outTally))===o;
+            if(b.classList) b.classList.toggle('mx-out-sel', on);
+        });
+    }
+    // Live state (no full rebuild): the keys' lamps follow, redrawn only when they changed.
+    function setNavSync(){
+        if(view!=='settings') return;
+        const el=$('#mx-set-nav-keys'); if(!el) return;
+        const h=setNavKeysHtml(); if(h!==setNavLast){ el.innerHTML=h; setNavLast=h; }
     }
     function sideSecSet(sec){
         sideSec=sec;
@@ -1551,6 +1722,7 @@ window.MXLPlugins.mixer = (function () {
     function outputsRender(){
         const el=$('#mx-side-outputs'); if(!el) return;
         el.innerHTML=sideOutputsHtml(null);
+        setMarkOut();
     }
     async function outPost(body){
         if(VMID==null) return false;
@@ -1754,6 +1926,8 @@ window.MXLPlugins.mixer = (function () {
     function sideClose(){ sideSet(false); }
     function sideEditKeyer(i){
         i=i|0;
+        // « Réglages » tab: the keyer / DSK picker of the section moves the zone (left column) instead.
+        if(view==='settings'){ setGo(i<keyers.length?{p:'key', me:meCur, k:i+1}:{p:'dsk', k:i-keyers.length+1}); return; }
         if(dskEngine&&i>=keyers.length){       // une couche DSK : sa rubrique (0.23.52)
             sideDsk=Math.max(0,Math.min(dsks.length-1,i-keyers.length));
             renderSideKeyer();
@@ -2368,8 +2542,17 @@ window.MXLPlugins.mixer = (function () {
 
     // ─── Entrées & délais ─────────────────────────────────
     function setView(v){
-        view = v==='delays' ? 'delays' : 'ops';
+        const was=view;
+        view = (v==='delays'||v==='settings') ? v : 'ops';
         try { localStorage.setItem('mx-view', view); } catch (_) {}
+        // « Réglages » tab: its sections are the side panel's own, mounted on one side only — moving
+        // in or out of the tab rebuilds the page with them where they belong (setEnter / setLeave).
+        if((was==='settings')!==(view==='settings')){
+            if(view==='settings') setEnter(); else setLeave();
+            setRerender(); syncDecorate(state);
+            if(view==='settings'&&sideSecCur()==='transitions'&&VMID!=null) libLoad();
+            return;
+        }
         $all('.tabs [data-view]').forEach(b=>{const on=b.dataset.view===view; b.classList.toggle('active',on); b.setAttribute('aria-selected',on?'true':'false');});
         const o=$('#mx-view-ops'), d=$('#mx-view-delays');
         if(o) o.hidden = view!=='ops';
@@ -2772,10 +2955,11 @@ window.MXLPlugins.mixer = (function () {
         const nm=Math.max(1,(s&&s.n_mes)|0||1);
         if(nm!==nMes){ nMes=nm; fullRebuild=true; }
         if(meCur>nMes) meCur=1;
+        if(view==='settings'&&!setSaved) setEnter();      // opened straight on the « Réglages » tab
         s=meView(s,meCur);
         state=s;
         if(fullRebuild||!$('.mx-bus-row')) renderEditor(state);
-        else if(!userIsEditing()){ updateLive(state); presetSync(state); compLibSync(state); meBanksRender(); }
+        else if(!userIsEditing()){ updateLive(state); presetSync(state); compLibSync(state); meBanksRender(); setNavSync(); }
         refreshAtemChip();
         setupDecorate();
         syncDecorate(s);
@@ -2906,7 +3090,7 @@ window.MXLPlugins.mixer = (function () {
             if(info&&info.errors&&info.errors.length) showError(T('plugin.mixer.wiz.partial','Appliqué, sauf : ')+info.errors.join(' ; '));
         }
         setupDecorate();
-        if(kind==='delays') view='delays';     // « Régler les groupes » : la page s'ouvre sur Entrées & délais
+        if(kind==='delays'){ if(view==='settings') setLeave(); view='delays'; }     // « Régler les groupes » : la page s'ouvre sur Entrées & délais
         fetchState({fullRebuild:true});
     }
     // ─── Sources non synchrones (0.23.57) ─────────────────────────────────────────────────────
@@ -3431,7 +3615,8 @@ window.MXLPlugins.mixer = (function () {
         // (elle survit au recreate), sinon le vmid.
         const inst=(ctx&&ctx.instance)||{};
         SCOPE=inst.instance_uuid||inst.hostname||null;
-        nMes=1; meRaw=null; mePages={}; meCur=1;
+        nMes=1; meRaw=null; mePages={}; meCur=1; setSaved=null; setNavLast='';
+        if(el&&el.addEventListener) el.addEventListener('click', onDeskClick, true);   // « Suivre le pupitre »
         try { meCur=Math.max(1,parseInt(localStorage.getItem(meScope())||'1',10)||1); } catch (_) {}
         rowPrefs=rowPrefsLoad();
         // Fragment statique (control.html) : traduit AVANT le premier rendu, sinon un éclair de
@@ -3458,10 +3643,15 @@ window.MXLPlugins.mixer = (function () {
         if(wipePostTimer){ clearTimeout(wipePostTimer); wipePostTimer=null; }
         if(wizApi){ try{ wizApi.close(); }catch(_){} wizApi=null; }
         wizRoot=null; setupBanner=null; syncBanner=null;
+        if(EL&&EL.removeEventListener) EL.removeEventListener('click', onDeskClick, true);
+        if(setSaved) setLeave();
         EL=null; VMID=null;
     }
 
     const exp={mount,unmount,clearError,
+        // « Réglages » tab (0.23.80): go to a zone, « Suivre le pupitre », a desk touch (as the click
+        // listener sees it), the zone shown.
+        setGo, setFollowSet, deskTouch, setZoneCur:()=>setZoneCur(),
         // Assistant de configuration (0.23.56) : ouvrir (⚙ → Assistant, bandeau), actions du ⚙ du shell.
         wizOpen:()=>wizOpen(), settingsActions,targetToggle,modeIconClick,wipeIconClick,reverseToggle,dirModeSet,wipeSymToggle,wipeColorSet,
         // Volets composés (0.23.47) : éditer (nom ou null = nouveau), action (save, recall, delete, close).
