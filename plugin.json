@@ -13,9 +13,9 @@
     "mode": "mixer",
     "desc_i18n": "settings.js.skh_desc_mixer"
   },
-  "version": "0.23.78",
+  "version": "0.23.79",
   "requires": {"core_min": "0.9.14"},
-  "description": "Mélangeur N→PGM/CLEAN/PVW : N entrées (1-20), bus PGM (+ 1 à 4 keyers amont et 0 à 2 DSK aval, chacun dve/linear/luma/chroma/motif/page web), CLEAN, PVW, transitions (cut/dissolve/wipe). Piloté à chaud (page Traitements + pupitre ATEM). 1 à 4 M/E dans un même conteneur (`mes`), ré-entrée d'une M/E dans une autre, prise liée. Liens de bus (un bus en suit un autre au travers d'une table nommée) et tables de substitution par sortie. Keyer ou DSK allumé / éteint automatiquement selon la source du fond PGM (liste par couche). Mode tranche MXL opt-in (slice_mode).",
+  "description": "Mélangeur N→PGM/CLEAN/PVW : N entrées (1-20), bus PGM (+ 1 à 4 keyers amont et 0 à 2 DSK aval, chacun dve/linear/luma/chroma/motif/page web), CLEAN, PVW, transitions (cut/dissolve/wipe). Piloté à chaud (page Traitements + pupitre ATEM). 1 à 4 M/E dans un même conteneur (`mes`), ré-entrée d'un M/E dans un autre, prise liée. Liens de bus (un bus en suit un autre au travers d'une table nommée) et tables de substitution par sortie. Keyer ou DSK allumé / éteint automatiquement selon la source du fond PGM (liste par couche). Mode tranche MXL opt-in (slice_mode).",
   "nav": {
     "section": "composition",
     "label": "Composition",
@@ -2682,7 +2682,7 @@
       "id": "me_linked",
       "label": "M/E : LIÉ (prise groupée)",
       "endpoint": "/me/linked",
-      "help": "Une M/E liée part avec toutes les M/E liées au CUT et à l'AUTO, sur la même image ; chaque AUTO garde sa durée.",
+      "help": "Un M/E lié part avec tous les M/E liés au CUT et à l'AUTO, sur la même image ; chaque AUTO garde sa durée.",
       "params": [
         {
           "key": "me",
@@ -2752,13 +2752,13 @@
     },
     {
       "id": "pgm_me",
-      "label": "M/E : programme d'une autre M/E au PGM (ré-entrée)",
+      "label": "M/E : programme d'un autre M/E au PGM (ré-entrée)",
       "endpoint": "/pgm",
-      "help": "Coupe le bus PGM (BGD A) de la M/E choisie sur le programme d'une autre M/E. Une boucle entre M/E est refusée (409 me_cycle), rien n'est appliqué.",
+      "help": "Coupe le bus PGM (BGD A) du M/E choisi sur le programme d'un autre M/E. Une boucle entre M/E est refusée (409 me_cycle), rien n'est appliqué.",
       "params": [
         {
           "key": "input",
-          "label": "Programme de la M/E",
+          "label": "Programme du M/E",
           "type": "text",
           "default": "me2",
           "options_endpoint": "/me/sources",
@@ -2778,13 +2778,13 @@
     },
     {
       "id": "pvw_me",
-      "label": "M/E : programme d'une autre M/E au PVW (ré-entrée)",
+      "label": "M/E : programme d'un autre M/E au PVW (ré-entrée)",
       "endpoint": "/pvw",
-      "help": "Met le programme d'une autre M/E sur le bus PVW (BGD B) de la M/E choisie. Une boucle entre M/E est refusée.",
+      "help": "Met le programme d'un autre M/E sur le bus PVW (BGD B) du M/E choisi. Une boucle entre M/E est refusée.",
       "params": [
         {
           "key": "input",
-          "label": "Programme de la M/E",
+          "label": "Programme du M/E",
           "type": "text",
           "default": "me2",
           "options_endpoint": "/me/sources",
@@ -2804,9 +2804,9 @@
     },
     {
       "id": "keyer_fill_me",
-      "label": "Keyer : source = programme d'une autre M/E (ré-entrée)",
+      "label": "Keyer : source = programme d'un autre M/E (ré-entrée)",
       "endpoint": "/keyer/input",
-      "help": "Source (fill) du keyer : le programme d'une autre M/E. Une boucle entre M/E est refusée.",
+      "help": "Source (fill) du keyer : le programme d'un autre M/E. Une boucle entre M/E est refusée.",
       "params": [
         {
           "key": "keyer",
@@ -2834,7 +2834,7 @@
         },
         {
           "key": "input",
-          "label": "Programme de la M/E",
+          "label": "Programme du M/E",
           "type": "text",
           "default": "me2",
           "options_endpoint": "/me/sources",
@@ -4425,7 +4425,7 @@
       "id": "output_table",
       "label": "Sortie : table de substitution",
       "endpoint": "/outputs",
-      "help": "Dans l'image de cette sortie, tout ce que la table liste est remplacé (fond, keyers, DSK, et dans les M/E ré-entrées) ; le pupitre ne bouge pas. Vide = aucune. Persisté.",
+      "help": "Dans l'image de cette sortie, tout ce que la table liste est remplacé (fond, keyers, DSK, et dans les M/E ré-entrés) ; le pupitre ne bouge pas. Vide = aucune. Persisté.",
       "params": [
         {
           "key": "output",
@@ -4451,7 +4451,7 @@
       "id": "keyer_follow_on",
       "label": "Keyer : automatique selon la source (activer / couper)",
       "endpoint": "/keyer/follow",
-      "help": "Activé avec une liste de sources : quand la source du fond PGM de sa M/E change, le keyer s'allume si elle est dans la liste, s'éteint sinon — au CUT sur la même image, à l'AUTO ou à la T-barre avec la transition. Un geste manuel tient jusqu'au prochain changement. Persisté.",
+      "help": "Activé avec une liste de sources : quand la source du fond PGM de son M/E change, le keyer s'allume si elle est dans la liste, s'éteint sinon — au CUT sur la même image, à l'AUTO ou à la T-barre avec la transition. Un geste manuel tient jusqu'au prochain changement. Persisté.",
       "params": [
         {
           "key": "keyer",
@@ -4689,7 +4689,7 @@
       "id": "dsk_follow_on",
       "label": "DSK : automatique selon la source (activer / couper)",
       "endpoint": "/dsk/follow",
-      "help": "Activé avec une liste de sources : quand la source du fond PGM de la M/E 1 change, le DSK s'allume si elle est dans la liste, s'éteint sinon — au CUT sur la même image, à l'AUTO ou à la T-barre avec la transition. Un geste manuel tient jusqu'au prochain changement. Persisté.",
+      "help": "Activé avec une liste de sources : quand la source du fond PGM du M/E 1 change, le DSK s'allume si elle est dans la liste, s'éteint sinon — au CUT sur la même image, à l'AUTO ou à la T-barre avec la transition. Un geste manuel tient jusqu'au prochain changement. Persisté.",
       "params": [
         {
           "key": "dsk",
@@ -5096,7 +5096,7 @@
     },
     {
       "id": "me1_linked",
-      "label": "M/E 1 liée",
+      "label": "M/E 1 lié",
       "endpoint": "/state",
       "path": "me.1.linked",
       "type": "bool"
@@ -5124,7 +5124,7 @@
     },
     {
       "id": "me2_linked",
-      "label": "M/E 2 liée",
+      "label": "M/E 2 lié",
       "endpoint": "/state",
       "path": "me.2.linked",
       "type": "bool"
@@ -5152,7 +5152,7 @@
     },
     {
       "id": "me3_linked",
-      "label": "M/E 3 liée",
+      "label": "M/E 3 lié",
       "endpoint": "/state",
       "path": "me.3.linked",
       "type": "bool"
@@ -5180,7 +5180,7 @@
     },
     {
       "id": "me4_linked",
-      "label": "M/E 4 liée",
+      "label": "M/E 4 lié",
       "endpoint": "/state",
       "path": "me.4.linked",
       "type": "bool"

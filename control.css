@@ -44,6 +44,9 @@
 .mx-side > * { flex-shrink:0; }
 .mx-side-head { display:flex; align-items:center; justify-content:space-between; gap:8px; }
 .mx-side-title { font-weight:700; }
+/* Plusieurs M/E (0.23.79) : ce que règle le panneau — « M/E k » ou « tout le mélangeur » (étiquette du
+ * catalogue), juste après le titre ; la croix reste au bout. */
+.mx-side-head .mx-side-scope { flex:none; margin-right:auto; font-family:var(--font-mono); font-weight:700; }
 .mx-side-sec { display:flex; flex-direction:column; gap:8px; padding-top:10px; border-top:1px solid var(--border-soft); }
 .mx-side-khead { display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
 .mx-side-scrim { display:none; }
@@ -77,10 +80,18 @@
 .mx-k-presets input[type=text] { flex:1; min-width:10em; min-height:32px; }
 /* Zone de transition (0.23.17) : T-barre à gauche, au niveau de BGD A / BGD B et du bloc transition ;
    rangées des keyers AU-DESSUS, dans la même colonne que les bus → mêmes colonnes, mêmes touches. */
-.mx-transition-zone { display:grid; grid-template-columns:auto minmax(0,1fr); gap:10px 14px; margin:14px 0; align-items:stretch; }
-.mx-transition-zone > .mx-keyer-rows { grid-column:2; margin:0; }
-.mx-transition-zone > .mx-tbar { grid-column:1; }
-.mx-transition-zone > .mx-me { grid-column:2; min-width:0; display:flex; flex-direction:column; }
+/* T-barre (0.23.79, demande de Cyril du 28/11) : à la hauteur du seul BLOC TRANSITION, alignée en haut
+ * sur lui — plus étirée sur BGD A / BGD B, les keyers et les DSK. `.mx-me` s'efface de la grille
+ * (display:contents) : ses rangées de bus et son bloc transition deviennent des cases de la colonne 2,
+ * et `order` met la T-barre (colonne 1) sur la LIGNE du bloc transition, avec ou sans rangées de keyers.
+ * Taille FIXE (piste du catalogue, --ctl-tbar-h), jamais étirée : align-self:start. Espacements
+ * d'avant gardés (rangées de bus : leur margin-bottom ; rangées de keyers : 10 px de plus). */
+.mx-transition-zone { display:grid; grid-template-columns:auto minmax(0,1fr); gap:0 14px; margin:14px 0; align-items:start; }
+.mx-transition-zone > .mx-keyer-rows { grid-column:2; margin:0 0 10px; order:0; }
+.mx-transition-zone > .mx-me { display:contents; }
+.mx-transition-zone > .mx-me > * { grid-column:2; min-width:0; order:1; }
+.mx-transition-zone > .mx-tbar { grid-column:1; order:2; align-self:start; }
+.mx-transition-zone > .mx-me > .mx-take { order:3; }
 .mx-me .mx-take { min-width:0; }
 /* T-barre : composant du catalogue (.ctl-tbar, static/css/controls.css), promu le 2026-10-26. */
 
@@ -395,7 +406,7 @@
 .mx-dve-locks { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
 
 /* ─── Plusieurs M/E (0.23.76) ────────────────────────────────────────────────────────────────
- * Le pupitre complet vise UNE M/E ; les autres M/E (jusqu'à 2) sont des BANCS COMPACTS empilés dans
+ * Le pupitre complet vise UN M/E ; les autres M/E (jusqu'à 2) sont des BANCS COMPACTS empilés dans
  * l'ordre du signal — M/E 2 au-dessus, M/E 1 dessous, DSK global en bas ; au-delà, des onglets
  * (`.ctl-segtabs` du catalogue). Mise en page seule : touches et onglets viennent du catalogue,
  * à taille fixe (la place en trop reste vide). */
@@ -413,7 +424,7 @@
 .mx-me-take .mx-exec { margin-top:0; }
 .mx-dsk-global { margin-top:10px; }
 .mx-out-me { flex:none; }
-/* Assistant, plusieurs M/E (0.23.76) : bancs des M/E 2..n au-dessus du schéma de la M/E 1 ; la source
+/* Assistant, plusieurs M/E (0.23.76) : bancs des M/E 2..n au-dessus du schéma du M/E 1 ; la source
  * « M/E k » (ré-entrée) en tirets d'accent, comme la touche du pupitre (ctl-bus--reentry). */
 .mxw-sch.mxw-sch-me { margin-bottom:8px; }
 .mxw-sch .box-reentry { fill:var(--bg-elev); stroke:var(--accent); stroke-width:1.6; stroke-dasharray:6 3; }

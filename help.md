@@ -340,57 +340,57 @@ Le mélangeur peut composer et publier ses trois sorties **bande par bande** au 
 ## Plusieurs M/E (moteur, 0.23.75)
 
 Paramètre `mes` : absent = **1 M/E**, le mélangeur d'avant, inchangé (mêmes actions, mêmes états, mêmes
-flux). `mes: 2` (un nombre, 1 à 4) ou une liste d'objets, M/E 1 d'abord : `n_keyers` (1 à 4 ; celui de
-la M/E 1 reste le `n_keyers` général), `pvw` (PVW publié : vrai par défaut pour la M/E 1 seulement),
-`linked`, `dissolve_ms`. Changer le nombre de M/E ou de keyers d'une M/E = **redéploiement**.
+flux). `mes: 2` (un nombre, 1 à 4) ou une liste d'objets, M/E 1 d'abord : `n_keyers` (1 à 4 ; celui du
+M/E 1 reste le `n_keyers` général), `pvw` (PVW publié : vrai par défaut pour le M/E 1 seulement),
+`linked`, `dissolve_ms`. Changer le nombre de M/E ou de keyers d'un M/E = **redéploiement**.
 
-- Toutes les M/E partagent les entrées, le format et les groupes de délai. Chacune a ses bus BGD A/B,
+- Tous les M/E partagent les entrées, le format et les groupes de délai. Chacun a ses bus BGD A/B,
   sa transition et sa T-barre, ses keyers, son NEXT TRANSITION, sa durée d'AUTO et son PVW
   (flux `<hôte>_me<k>_pvw`).
 - **Sorties** : chaque sortie programme porte `me` (1 par défaut) et choisit ses couches parmi les
-  keyers de cette M/E (`k1`…) ; les DSK (`d1`, `d2`) ne vont que sur les sorties de la M/E 1 (refus
-  `dsk_me1_only`). Une sortie sans nom d'une M/E k s'appelle « ME<k> PGM » (flux `<hôte>_me<k>_pgm`) ;
-  le PGM d'une M/E n'est publié en flux que si une sortie le prend. Le PVW de la M/E 1 se base sur une
-  sortie de la M/E 1.
+  keyers de ce M/E (`k1`…) ; les DSK (`d1`, `d2`) ne vont que sur les sorties du M/E 1 (refus
+  `dsk_me1_only`). Une sortie sans nom d'un M/E k s'appelle « ME<k> PGM » (flux `<hôte>_me<k>_pgm`) ;
+  le PGM d'un M/E n'est publié en flux que si une sortie le prend. Le PVW du M/E 1 se base sur une
+  sortie du M/E 1.
 - **Ré-entrée** : la source `"me<k>"` (bus PGM/PVW, fill et key des keyers et des DSK) est le programme
-  de la M/E k : son fond et tous ses keyers visibles, jamais un DSK. Une sélection qui fermerait une
+  du M/E k : son fond et tous ses keyers visibles, jamais un DSK. Une sélection qui fermerait une
   boucle est refusée (409 `me_cycle`, la boucle nommée dans `params.cycle`), rien n'est appliqué ;
   l'ordre de calcul (`me_order` dans `/state`) suit chaque changement accepté, figé à chaque image.
-- **Prise liée** : `POST /me/linked {me, linked}` (persisté). CUT ou AUTO sur une M/E liée part sur
-  toutes les M/E liées, au même instant donc sur la même image ; chaque AUTO garde sa durée
-  (`duration_ms` du corps : celle de la M/E visée ; 0 = CUT pour toutes). `/take {me: [1, 2]}` groupe
+- **Prise liée** : `POST /me/linked {me, linked}` (persisté). CUT ou AUTO sur un M/E lié part sur
+  tous les M/E liés, au même instant donc sur la même image ; chaque AUTO garde sa durée
+  (`duration_ms` du corps : celle du M/E visé ; 0 = CUT pour tous). `/take {me: [1, 2]}` groupe
   explicitement (la durée du corps vaut alors pour toutes).
 - **Macros** : toute action de M/E prend `me` (1 à 4, 1 par défaut) ; états `me.<k>.pgm`, `me.<k>.pvw`,
   `me.<k>.on_air` (visible sur une sortie qui compte pour le tally, ré-entrées comprises),
-  `me.<k>.linked`, `n_mes` ; `pgm` reste celui de la M/E 1. `/state.mes` (à partir de 2 M/E) donne le
+  `me.<k>.linked`, `n_mes` ; `pgm` reste celui du M/E 1. `/state.mes` (à partir de 2 M/E) donne le
   document complet de chaque M/E ; `loop_timing.mes_ms` le temps de chaque M/E sur la boucle PGM.
 - Pas encore (étapes suivantes) : le tally vert à travers les ré-entrées, le pupitre ATEM par M/E, les
-  aperçus web des keyers d'une M/E k.
+  aperçus web des keyers d'un M/E k.
 
 ## Plusieurs M/E : l'exploitation (0.23.76)
 
-- **Le pupitre complet vise une M/E** : bus, keyers, T-barre, transition et panneau de réglages. Le
-  bouton « Régler cette M/E » ou l'onglet d'une M/E l'y amène. Le choix est retenu par le poste.
+- **Le pupitre complet vise un M/E** : bus, keyers, T-barre, transition et panneau de réglages. Le
+  bouton « Régler ce M/E » ou l'onglet d'un M/E l'y amène. Le choix est retenu par le poste.
 - **2 M/E** : l'autre M/E est un banc compact, dans l'ordre du signal (M/E 2 au-dessus, M/E 1
   dessous, DSK en bas). Il a ses bus PGM/PVW, sa transition suivante, ses keyers à l'antenne, LIÉ,
-  AUTO (à sa durée) et CUT. **3 ou 4 M/E** : des onglets, allumés « ON » pour une M/E à l'antenne.
+  AUTO (à sa durée) et CUT. **3 ou 4 M/E** : des onglets, allumés « ON » pour un M/E à l'antenne.
 - **Sources** : les entrées, puis « M/E k » (tirets d'accent). Une touche grisée fermerait une boucle :
   le clic est refusé et le message nomme la boucle.
-- **SHIFT** : une page par M/E. Toutes les rangées d'une M/E sont à la même page.
-- **LIÉ** : CUT ou AUTO d'une M/E liée part avec toutes les M/E liées, sur la même image.
-- **Sorties** : la rubrique Sorties montre celles de la M/E du pupitre. Les DSK ne vont que sur la M/E 1.
-  La forme des sorties (↻) choisit la M/E de chaque sortie.
+- **SHIFT** : une page par M/E. Toutes les rangées d'un M/E sont à la même page.
+- **LIÉ** : CUT ou AUTO d'un M/E lié part avec tous les M/E liés, sur la même image.
+- **Sorties** : la rubrique Sorties montre celles du M/E du pupitre. Les DSK ne vont que sur le M/E 1.
+  La forme des sorties (↻) choisit le M/E de chaque sortie.
 - **Assistant** : nombre de M/E (↻), PVW et keyers de chaque M/E, M/E de chaque sortie. Le coût
-  d'une M/E s'affiche quand il est mesuré.
+  d'un M/E s'affiche quand il est mesuré.
 - **Macros** : le champ `me` liste les M/E du mélangeur. `pgm_me`, `pvw_me` et `keyer_fill_me` prennent
-  le programme d'une autre M/E. L'arbre de paramètres a un élément « M/E k » (transition, volet, durée)
+  le programme d'un autre M/E. L'arbre de paramètres a un élément « M/E k » (transition, volet, durée)
   et « M/E k · Keyer n ».
 
 ## Plusieurs M/E : dans un seul mélangeur, ou des mélangeurs chaînés ?
 
 Il y a deux façons d'avoir plusieurs bancs M/E :
 
-- **plusieurs M/E dans un seul mélangeur** (jusqu'à 4) : un seul conteneur calcule toutes les M/E ;
+- **plusieurs M/E dans un seul mélangeur** (jusqu'à 4) : un seul conteneur calcule tous les M/E ;
 - **des mélangeurs chaînés** : un conteneur par M/E, la sortie de l'un entre comme source dans le suivant.
 
 ### Ce qu'on a mesuré
@@ -404,29 +404,29 @@ Mesures du 28/11/2026 sur dell-1, en 1080p50, mode tranche, mélangeur 0.23.73, 
 
 Un mélangeur chaîné ne retarde **jamais** d'une image entière : il suit le précédent bande par bande, sur la même image. Mais avec des keyers à l'antenne, le mélangeur suivant reçoit des images qui arrivent par morceaux. Il calcule donc par petites bandes, ce qui lui coûte nettement plus cher.
 
-Dans un seul mélangeur, une M/E utilisée par une autre est calculée juste avant, bande par bande, pendant que la bande est encore dans le cache du processeur. Il n'y a ni passage par le bus MXL ni attente entre M/E.
+Dans un seul mélangeur, un M/E utilisé par un autre est calculé juste avant, bande par bande, pendant que la bande est encore dans le cache du processeur. Il n'y a ni passage par le bus MXL ni attente entre M/E.
 
 ### Un seul mélangeur, quand…
 
 - **des keyers sont à l'antenne** dans les M/E : on évite 2 à 4 ms par M/E et une bonne part du calcul en plus ;
-- **les prises doivent partir ensemble** : plusieurs M/E LIÉES font leur CUT ou leur AUTO sur la **même image**, ce que deux conteneurs ne savent pas garantir. Chaque AUTO garde sa durée ;
-- **une M/E en alimente une autre** (ré-entrée) : le tally suit automatiquement les sources à travers les M/E ;
+- **les prises doivent partir ensemble** : plusieurs M/E LIÉS font leur CUT ou leur AUTO sur la **même image**, ce que deux conteneurs ne savent pas garantir. Chaque AUTO garde sa durée ;
+- **un M/E en alimente un autre** (ré-entrée) : le tally suit automatiquement les sources à travers les M/E ;
 - **les M/E partagent les mêmes entrées et le même format.**
 
 ### Des mélangeurs chaînés, quand…
 
 - **les M/E tournent sur des machines différentes** : un conteneur vit sur un seul nœud ;
-- **il faut les isoler** : deux productions indépendantes, ou une M/E de secours qui ne doit pas tomber avec l'autre. Dans un seul mélangeur, une panne arrête toutes les M/E en même temps ;
-- **le calcul ne tient pas dans un seul mélangeur** : toutes les M/E partagent les 20 ms d'une image à 50p. Pour repère, sur un seul fil de calcul, un chroma + un DSK linéaire coûtent environ 12 ms, deux chroma environ 13,5 ms. Deux M/E chargées de chroma peuvent donc dépasser le budget ;
+- **il faut les isoler** : deux productions indépendantes, ou un M/E de secours qui ne doit pas tomber avec l'autre. Dans un seul mélangeur, une panne arrête tous les M/E en même temps ;
+- **le calcul ne tient pas dans un seul mélangeur** : tous les M/E partagent les 20 ms d'une image à 50p. Pour repère, sur un seul fil de calcul, un chroma + un DSK linéaire coûtent environ 12 ms, deux chroma environ 13,5 ms. Deux M/E chargés de chroma peuvent donc dépasser le budget ;
 - **les M/E n'ont pas les mêmes entrées ou le même format** ;
-- **les M/E sont légères**, sans keyer à l'antenne : le maillon coûte environ 1 ms, chaîner reste acceptable.
+- **les M/E sont légers**, sans keyer à l'antenne : le maillon coûte environ 1 ms, chaîner reste acceptable.
 
 ### À savoir
 
-- Une M/E peut prendre le PGM de n'importe quelle autre. Un choix qui créerait une boucle (M/E 1 → M/E 2 → M/E 1) est **refusé** au moment du clic.
-- Les DSK sont communs au mélangeur et ne vont que sur les sorties de la M/E 1.
+- Un M/E peut prendre le PGM de n'importe quel autre. Un choix qui créerait une boucle (M/E 1 → M/E 2 → M/E 1) est **refusé** au moment du clic.
+- Les DSK sont communs au mélangeur et ne vont que sur les sorties du M/E 1.
 - Changer le **nombre** de M/E redémarre le mélangeur (↻).
-- Un keyer DVE dont la source est une autre M/E, et qui lit des lignes plus bas que la bande en cours (image réduite ou déplacée vers le haut), oblige à calculer cette M/E sur l'image entière avant lui. On reste sur la même image, mais le gain de cache est perdu sur ce chemin.
+- Un keyer DVE dont la source est un autre M/E, et qui lit des lignes plus bas que la bande en cours (image réduite ou déplacée vers le haut), oblige à calculer ce M/E sur l'image entière avant lui. On reste sur la même image, mais le gain de cache est perdu sur ce chemin.
 - Le premier mélangeur d'une chaîne a son propre retard, qui dépend de son **mode de latence** : environ 23 ms en `fixed_1` (par défaut), environ 6 ms en `fastest`. Ce retard ne vient pas du chaînage.
 
 ## Liens de bus et tables de substitution (0.23.77)
@@ -445,7 +445,7 @@ un autre, avec une table de paires (« GFX 1 → GFX 1 K »).
 
 Une **sortie** peut porter une table : dans **son** image seulement, tout ce que la table liste est remplacé
 d'un coup — fond (les deux côtés d'une transition), fill et key des keyers et des DSK, et **dans les M/E
-ré-entrées** (la M/E est alors recomposée pour cette sortie). Le pupitre ne bouge pas. Le tally de la
+ré-entrés** (le M/E est alors recomposé pour cette sortie). Le pupitre ne bouge pas. Le tally de la
 sortie compte les remplaçantes. Coût : une sortie dont la table change l'image est composée en plus
 (`loop_timing.tables_ms`) ; une table qui ne change rien ne coûte rien.
 
@@ -460,8 +460,8 @@ travers de la table ISO » : quelques dizaines de ms, pas la même image garanti
 
 ## Keyer automatique selon la source (0.23.78)
 
-Un keyer (de n'importe quelle M/E) ou un DSK peut porter une **liste de sources** : quand la source du
-**fond PGM** de sa M/E change (la M/E 1 pour un DSK), il s'allume si la nouvelle source est cochée, s'éteint
+Un keyer (de n'importe quel M/E) ou un DSK peut porter une **liste de sources** : quand la source du
+**fond PGM** de son M/E change (le M/E 1 pour un DSK), il s'allume si la nouvelle source est cochée, s'éteint
 sinon. C'est le **bus** qui compte, jamais la remplaçante d'une table de sortie ; un PGM suiveur d'un lien
 qui change déclenche la règle de ses keyers.
 

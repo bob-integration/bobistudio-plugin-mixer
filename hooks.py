@@ -131,11 +131,11 @@ def _int(v, dflt):
 
 
 _MAX_MES = 4
-OUTPUT_ID_ME_PVW = 100      # slot NMOS du PVW de la M/E k >= 2 : 100 + k (0.23.75)
+OUTPUT_ID_ME_PVW = 100      # slot NMOS du PVW du M/E k >= 2 : 100 + k (0.23.75)
 
 
 def n_mes(params):
-    """Nombre de M/E déployées (`mes` : un nombre ou une liste ; absent = 1) — même règle que le moteur."""
+    """Nombre de M/E déployés (`mes` : un nombre ou une liste ; absent = 1) — même règle que le moteur."""
     raw = (params or {}).get("mes")
     if isinstance(raw, list):
         return max(1, min(_MAX_MES, len(raw)))
@@ -152,8 +152,8 @@ def _me_entry(params, me):
 
 
 def me_layer_keys(params, me):
-    """Clés des couches d'une sortie de la M/E `me` : celles de la M/E 1 (keyers et DSK), ou les
-    seuls keyers k1…k<n> de la M/E k (0.23.75 : les DSK suivent la M/E 1)."""
+    """Clés des couches d'une sortie du M/E `me` : celles du M/E 1 (keyers et DSK), ou les
+    seuls keyers k1…k<n> du M/E k (0.23.75 : les DSK suivent le M/E 1)."""
     if me == 1:
         return layer_keys(params)
     raw = _me_entry(params, me).get("n_keyers")
@@ -241,8 +241,8 @@ def effective_outputs(hostname, params):
                 o["layers"] = set(k for k in d["layers"] if k in mkeys)
         if pvw is not None and doc.get("pvw_base") in byid:
             pvw = doc["pvw_base"]
-    # 0.23.75 : le PVW de la M/E 1 se base sur une sortie de la M/E 1 ; les couches orphelines sont
-    # celles de la M/E 1, rattachées à une de ses sorties.
+    # 0.23.75 : le PVW du M/E 1 se base sur une sortie du M/E 1 ; les couches orphelines sont
+    # celles du M/E 1, rattachées à une de ses sorties.
     for o in outs:
         o.setdefault("me", 1)
     if pvw is not None and byid.get(pvw, {}).get("me", 1) != 1:
@@ -399,7 +399,7 @@ def outputs_apply(body, params, hostname):
     # même flux → libellé appliqué à chaud (moteur, NMOS, page Câbles), cf. control_action.
     shape = lambda outs, p: ([(o["id"], o["shm"]) for o in outs], p is not None)   # noqa: E731
     changed = shape(cur, cur_pvw) != shape(new["outputs"], pvw)
-    # La M/E d'une sortie (0.23.75) fait partie de la forme : la changer redéploie.
+    # Le M/E d'une sortie (0.23.75) fait partie de la forme : la changer redéploie.
     changed = changed or ([(o["id"], o.get("me", 1)) for o in cur]
                           != [(o["id"], o.get("me", 1)) for o in new["outputs"]])
     return new, changed

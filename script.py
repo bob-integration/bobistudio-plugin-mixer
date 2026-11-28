@@ -421,13 +421,13 @@ def _mf_repeat_whole(slot, r):
     return ref[1]
 
 
-_ME_WHOLE = dict()      # image entière (0.23.75) : ME_SRC_BASE + k -> programme de la M/E k, cette trame
+_ME_WHOLE = dict()      # image entière (0.23.75) : ME_SRC_BASE + k -> programme du M/E k, cette trame
 
 
 def _read_whole(slot):
     """IMAGE ENTIÈRE : (octets, ts) de l'entrée `slot`, sa dernière image valide si l'image manque
     (mode repeat, ts None : une recopie n'a pas d'âge de transit), sinon (None, None).
-    Programme d'une M/E (ré-entrée, 0.23.75) : celui composé juste avant dans la trame."""
+    Programme d'un M/E (ré-entrée, 0.23.75) : celui composé juste avant dans la trame."""
     if _is_me_src(slot):
         return _ME_WHOLE.get(slot), None
     if slot == SRC_BLACK:
@@ -3675,7 +3675,7 @@ def _state_doc():
         # state_field par slot (topologie / câblage générique)
         for _i in range(N_INPUTS):
             s["input_%d" % (_i + 1)] = state["inputs"][_i]
-        # M/E (0.23.75) : `me.<k>.pgm|pvw|on_air` (états de macro ; `pgm` reste celui de la M/E 1),
+        # M/E (0.23.75) : `me.<k>.pgm|pvw|on_air` (états de macro ; `pgm` reste celui du M/E 1),
         # ordre de calcul, et — à partir de 2 M/E — le document complet de chaque M/E (`mes`).
         s["pgm"] = _src_pub(s["pgm"])
         s["pvw"] = _src_pub(s["pvw"])
@@ -3692,8 +3692,8 @@ def _state_doc():
         s["n_mes_multi"] = N_MES if N_MES > 1 else 0
         for _k in range(2, MAX_MES + 1):
             s["n_keyers_me%d" % _k] = ME_N_KEYERS[_k - 1] if _k <= N_MES else 0
-        # M/E absentes : présentes à vide — un état de macro `me.<k>.*` reste lisible quel que soit
-        # le nombre de M/E déployées (comme outputs_tally).
+        # M/E absents : présents à vide — un état de macro `me.<k>.*` reste lisible quel que soit
+        # le nombre de M/E déployés (comme outputs_tally).
         for _k in range(N_MES + 1, MAX_MES + 1):
             s["me"][str(_k)] = dict(pgm=None, pvw=None, on_air=False, linked=False, transition=False, **_kf_brief(_k))
         if N_MES > 1:
@@ -4042,7 +4042,7 @@ def _take_apply(M, duration, snap, t0):
 
 
 def _overlay_apply(body, url_key, en_key):
-    """Habillage = DSK 1 : toujours sur la M/E 1, quel que soit le `me` du corps (0.23.75)."""
+    """Habillage = DSK 1 : toujours sur le M/E 1, quel que soit le `me` du corps (0.23.75)."""
     with _me_ctx(1):
         return _overlay_apply_me1(body, url_key, en_key)
 
@@ -4197,14 +4197,14 @@ class ControlHandler(BaseHTTPRequestHandler):
                             bad.append("table"); continue
                         ops.append(("table", o, _t["id"]))
                 if "me" in d and _me_of_output(d) != o.get("me", 1):
-                    self._reply(409, {{"error": "changer la M/E d'une sortie demande un redéploiement",
+                    self._reply(409, {{"error": "changer le M/E d'une sortie demande un redéploiement",
                                       "code": "redeploy_required"}}); return
                 ome = o.get("me", 1)
                 if ome != 1 and any(str(x or "").strip().lower()[:1] == "d"
                                     for x in (d.get("layers") if isinstance(d.get("layers"), list) else [])
                                     + ([d.get("layer")] if "layer" in d else [])):
-                    # DSK sur une sortie d'une autre M/E (0.23.75) : refusé, les DSK suivent la M/E 1
-                    self._reply(409, {{"error": "les DSK ne vont que sur les sorties de la M/E 1",
+                    # DSK sur une sortie d'un autre M/E (0.23.75) : refusé, les DSK suivent le M/E 1
+                    self._reply(409, {{"error": "les DSK ne vont que sur les sorties du M/E 1",
                                       "code": "dsk_me1_only", "params": {{"me": ome}}}}); return
                 if "layers" in d:
                     if not isinstance(d["layers"], list):
@@ -4391,7 +4391,7 @@ class ControlHandler(BaseHTTPRequestHandler):
                 if refus:
                     self._reply(409, refus); return
                 cyc = _me_would_loop(state, [trial["input"], trial["key_input"]])
-                if cyc:                     # DSK fill/key = M/E 1 (ou une M/E qui la lit) : boucle (0.23.75)
+                if cyc:                     # DSK fill/key = M/E 1 (ou un M/E qui le lit) : boucle (0.23.75)
                     self._reply(409, _me_loop_refusal(cyc)); return
                 trial["clean"] = False
                 d.update(trial)
@@ -4823,7 +4823,7 @@ class ControlHandler(BaseHTTPRequestHandler):
             # Hard cut direct vers l'entrée demandée
             try: target = int(body.get("input"))
             except Exception:
-                target = _parse_src(body.get("input"))      # programme d'une M/E, "me<k>" (0.23.75)
+                target = _parse_src(body.get("input"))      # programme d'un M/E, "me<k>" (0.23.75)
                 if target is None:
                     self._reply(400, {{"error": "input requis"}}); return
             if not (0 <= target < N_INPUTS) and _parse_src(target) is None:
@@ -4927,7 +4927,7 @@ class ControlHandler(BaseHTTPRequestHandler):
         elif self.path == "/pvw":
             try: target = int(body.get("input"))
             except Exception:
-                target = _parse_src(body.get("input"))      # programme d'une M/E, "me<k>" (0.23.75)
+                target = _parse_src(body.get("input"))      # programme d'un M/E, "me<k>" (0.23.75)
                 if target is None:
                     self._reply(400, {{"error": "input requis"}}); return
             if not (0 <= target < N_INPUTS) and _parse_src(target) is None:
@@ -5173,7 +5173,7 @@ class ControlHandler(BaseHTTPRequestHandler):
                 if refus:
                     self._reply(409, refus); return
                 cyc = _me_would_loop(state, [trial["input"], trial["key_input"]])
-                if cyc:                             # fill/key = une M/E qui boucle (0.23.75)
+                if cyc:                             # fill/key = un M/E qui boucle (0.23.75)
                     self._reply(409, _me_loop_refusal(cyc)); return
                 k.update(trial)
                 doc = _pub_srcs(dict((f, k[f]) for f in _KEYER_PERSIST))
@@ -8009,7 +8009,7 @@ def _whole_layer_src(ks, ka, g, ts_in_per_slot):
         return F, KK, g
     ki_ = int(ks.get("key_input", fi))
     if _is_me_src(fi) or (ks.get("type") == "linear" and _is_me_src(ki_)):
-        # Ré-entrée (0.23.75) : fill et/ou key = le programme d'une M/E, composé juste avant.
+        # Ré-entrée (0.23.75) : fill et/ou key = le programme d'un M/E, composé juste avant.
         f = _read_whole(fi)[0]
         k = (_read_whole(ki_)[0] if ki_ != fi else f) if ks.get("type") == "linear" else f
         if not f or not k:
@@ -8706,7 +8706,7 @@ def _me_bgd_of(pgm, manual, trans, manual_preset, trans_preset, now=None):
 
 
 def _me_latch(k, now=None):
-    """Frame latch of M/E k >= 2 (appelant sous state_lock, dans le même verrou que la M/E 1) —
+    """Frame latch of M/E k >= 2 (appelant sous state_lock, dans le même verrou que le M/E 1) —
     the very steps of the loop for M/E 1: end of a finished transition, end of keyer AUTOs,
     keyers frozen with their alpha, future state for the PVW, live wipe softness."""
     with _me_ctx(k) as M:
@@ -9720,7 +9720,7 @@ while True:
         # Volet du fond : géométrie figée au départ, adoucissement VIVANT (lu sous le même verrou).
         manual_preset = _live_wipe_preset(manual.get("preset")) if manual is not None else None
         trans_preset  = _live_wipe_preset(trans.get("preset")) if trans is not None else None
-        # M/E 2..4 (0.23.75) : figées dans le MÊME verrou — une prise liée part sur la même image.
+        # M/E 2..4 (0.23.75) : figés dans le MÊME verrou — une prise liée part sur la même image.
         mes_now = [_me_latch(_k, _lnow) for _k in range(2, N_MES + 1)] if N_MES > 1 else None
 
     # Capture ts_in par slot lu ce cycle (pour latence par câble)
@@ -9748,14 +9748,14 @@ while True:
                                keyers_now, pvw_bgd, pvw_keyers, outs_now)
     _me_all = _me_plan_now = None
     if mes_now is not None or _otabs_now:
-        # Plusieurs M/E (0.23.75) : la M/E 1 telle que la boucle vient de la figer, puis les autres ;
+        # Plusieurs M/E (0.23.75) : le M/E 1 tel que la boucle vient de le figer, puis les autres ;
         # un seul plan de trame (ordre de calcul) pour le tally et la composition.
         _me_all = [dict(k=1, active=bgd_active, alpha=bgd_alpha, from_idx=bgd_from_idx, to_idx=bgd_to_idx,
                         preset=bgd_preset, pgm=pgm, pvw=pvw, keyers=keyers_now, pvw_bgd=pvw_bgd,
                         pvw_keyers=pvw_keyers)] + (mes_now or [])
         if _otabs_now:
-            # Tables de sortie (0.23.77) : M/E VIRTUELLES pour les sorties dont la table change l'image
-            # (chemin à plusieurs M/E, y compris pour un mélangeur à une seule M/E).
+            # Tables de sortie (0.23.77) : M/E VIRTUELS pour les sorties dont la table change l'image
+            # (chemin à plusieurs M/E, y compris pour un mélangeur à un seul M/E).
             _me_all, outs_now = _vme_expand(_me_all, outs_now, _otabs_now)
             if len(_me_all) > (N_MES if mes_now else 1):
                 _lt_tables_seen[0] = True
@@ -9872,7 +9872,7 @@ while True:
     # s'en aperçoit pas. `sync_ref` ne sert qu'à la CADENCE et à l'ALIGNEMENT des entrées.
     _sl_waited = 0   # mode tranche : cumul des attentes get_slice de la trame (EXCLUES de own_latency)
     if _me_all is not None and not SLICE_ON:
-        # Image entière, plusieurs M/E (0.23.75) : chaque M/E composée entière, dans l'ordre de calcul.
+        # Image entière, plusieurs M/E (0.23.75) : chaque M/E composé entier, dans l'ordre de calcul.
         _whole_frame_multi(_me_all, outs_now, ts_in_per_slot, _me_plan_now)
     elif SLICE_ON:
         # ─ MODE TRANCHE : trame bandée à l'INDEX de la référence (verrou-référence INDEXÉ).
