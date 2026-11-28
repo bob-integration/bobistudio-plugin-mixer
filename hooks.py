@@ -490,6 +490,51 @@ def _struct_value(key, v):
     raise ValueError("structure.%s: unknown key" % key)
 
 
+def _mes_value(v):
+    """`structure.mes` of the assistant (0.23.76) -> the `mes` param: a count (1-4) or a list of
+    objects, M/E 1 first, {n_keyers (M/E 2..4: 1-4), pvw (bool)} — ValueError naming the field."""
+    if isinstance(v, bool):
+        raise ValueError("structure.mes")
+    if not isinstance(v, list):
+        n = _int(v, 0)
+        if not 1 <= n <= _MAX_MES:
+            raise ValueError("structure.mes")
+        return n
+    if not 1 <= len(v) <= _MAX_MES or any(not isinstance(d, dict) for d in v):
+        raise ValueError("structure.mes")
+    out = []
+    for j, d in enumerate(v):
+        e = {}
+        if j and "n_keyers" in d:
+            nk = _int(d.get("n_keyers"), 0)
+            if isinstance(d.get("n_keyers"), bool) or not 1 <= nk <= _MAX_KEYERS:
+                raise ValueError("structure.mes.%d.n_keyers" % (j + 1))
+            e["n_keyers"] = nk
+        if "pvw" in d:
+            if not isinstance(d["pvw"], bool):
+                raise ValueError("structure.mes.%d.pvw" % (j + 1))
+            e["pvw"] = d["pvw"]
+        out.append(e)
+    return out
+
+
+def _mes_merge(prev, new):
+    """New `mes` param: the assistant's fields over the previous entries (other fields of an entry —
+    linked, dissolve_ms… — are kept); 1 M/E written as a count only if `mes` existed before."""
+    if not isinstance(new, list):
+        return new
+    old = prev if isinstance(prev, list) else []
+    return [dict(old[j] if j < len(old) and isinstance(old[j], dict) else {}, **e) for j, e in enumerate(new)]
+
+
+def mes_shape(params):
+    """What of the M/Es a RESTART decides (0.23.76): their number, the keyers and the PVW flag of each
+    M/E k >= 2 (M/E 1: its keyers are `n_keyers`, its PVW `pvw_base`)."""
+    n = n_mes(params)
+    return [n] + [(me_layer_keys(params, k), _as_bool(_me_entry(params, k).get("pvw", False)))
+                  for k in range(2, n + 1)]
+
+
 def _struct_effective(params, key):
     v = (params or {}).get(key)
     if v in (None, ""):
@@ -573,11 +618,17 @@ def setup_apply(body, params, ctx):
     if not isinstance(st, dict):
         raise ValueError("structure: object expected")
     for k, v in st.items():
+        if k == "mes":                  # several M/Es (0.23.76): their number, keyers and PVW — a restart
+            mv = _mes_value(v)
+            if mv != 1 or "mes" in params:
+                merged["mes"] = _mes_merge(params.get("mes"), mv)
+            continue
         merged[k] = _struct_value(k, v)
     if merged.get("scan") == "i" and int(merged.get("height") or 0) != 1080:
         raise ValueError("structure.scan: interlaced is 1080 only")
     struct_changed = any(_struct_effective(params, k) != _struct_effective(merged, k) for k in _STRUCT_DEFAULTS) \
-        or any(k in st and params.get(k) != merged.get(k) for k in _STRUCT_OPTIONAL)
+        or any(k in st and params.get(k) != merged.get(k) for k in _STRUCT_OPTIONAL) \
+        or mes_shape(params) != mes_shape(merged)
     keys = layer_keys(merged)
     nk = sum(1 for k in keys if k[0] == "k")
     nd = len(keys) - nk
@@ -588,16 +639,32 @@ def setup_apply(body, params, ctx):
         raise ValueError("layers: object expected")
     kdocs = _layer_docs(lay.get("keyers"), list(doc.get("keyers") or []), nk, n_in, "keyers")
     ddocs = _layer_docs(lay.get("dsks"), list(doc.get("dsks") or []), nd, n_in, "dsks")
+    # Keyers of M/E 2..n (0.23.76): `layers.mes` = [{keyers: [...]}] from M/E 2, same rules.
+    prev_mes = list(doc.get("mes") or []) if isinstance(doc.get("mes"), list) else []
+    mdocs = None
+    if lay.get("mes") is not None:
+        raw = lay["mes"]
+        if not isinstance(raw, list) or len(raw) != n_mes(merged) - 1:
+            raise ValueError("layers.mes: %d expected" % (n_mes(merged) - 1))
+        mdocs = []
+        for j, d in enumerate(raw):
+            k = j + 2
+            prev = prev_mes[k - 1] if k - 1 < len(prev_mes) and isinstance(prev_mes[k - 1], dict) else {}
+            mdocs.append(_layer_docs((d or {}).get("keyers") if isinstance(d, dict) else None,
+                                     list(prev.get("keyers") or []), len(me_layer_keys(merged, k)), n_in,
+                                     "mes.%d.keyers" % k))
     web_max = _int(merged.get("web_layers_max"), 2) if merged.get("web_layers_max") not in (None, "") else 2
-    if kdocs is not None or ddocs is not None:
-        pages = sum(1 for d in (kdocs or []) + (ddocs or []) if d.get("type") == "web" and d.get("url"))
+    if kdocs is not None or ddocs is not None or mdocs is not None:
+        pages = sum(1 for d in (kdocs or []) + (ddocs or []) + [x for m in (mdocs or []) for x in (m or [])]
+                    if d.get("type") == "web" and d.get("url"))
         if pages > web_max:
             raise ValueError("layers: %d web pages, %d allowed" % (pages, web_max))
     merged.pop(SETUP_PENDING_KEY, None)
     want = dict(body)
     if "outputs" not in want:
         cur, cur_pvw = effective_outputs(hostname, merged)
-        want["outputs"] = [dict(id=o["id"], name=o["name"], tally=o["tally"], layers=o["layers"]) for o in cur]
+        want["outputs"] = [dict(id=o["id"], name=o["name"], tally=o["tally"], layers=o["layers"],
+                                **({"me": o["me"]} if "me" in o else {})) for o in cur]
         want.setdefault("pvw_base", cur_pvw)
     new, out_changed = outputs_apply(want, merged, hostname)
     renamed = _renamed_outputs(params, new, hostname)
@@ -614,6 +681,14 @@ def setup_apply(body, params, ctx):
             doc["keyers"] = kdocs
         if ddocs is not None:
             doc["dsks"] = ddocs
+        if mdocs is not None:
+            lst = [dict(d) if isinstance(d, dict) else {} for d in prev_mes][:n_mes(merged)]
+            while len(lst) < n_mes(merged):
+                lst.append({})
+            for j, kd in enumerate(mdocs):
+                if kd is not None:
+                    lst[j + 1]["keyers"] = kd
+            doc["mes"] = lst
         new["delays"] = doc
         # Première configuration : rien n'est encore à l'antenne (non câblé), on ne fait pas confirmer.
         if not first and body.get("confirm") is not True:

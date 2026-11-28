@@ -393,3 +393,29 @@
 .mx-dve-cv { display:block; width:100%; touch-action:none; border-radius:4px; background:var(--canvas-bg, var(--bg)); }
 .mx-dve-cv:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
 .mx-dve-locks { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
+
+/* ─── Plusieurs M/E (0.23.76) ────────────────────────────────────────────────────────────────
+ * Le pupitre complet vise UNE M/E ; les autres M/E (jusqu'à 2) sont des BANCS COMPACTS empilés dans
+ * l'ordre du signal — M/E 2 au-dessus, M/E 1 dessous, DSK global en bas ; au-delà, des onglets
+ * (`.ctl-segtabs` du catalogue). Mise en page seule : touches et onglets viennent du catalogue,
+ * à taille fixe (la place en trop reste vide). */
+.mx-me-tabs-slot { margin:8px 0 4px; }
+.mx-me-tabs { max-width:calc(var(--ctl-bus-panel-w) * 2 * 4); }
+.mx-me-tabs .ctl-segtab .ctl-flag { margin-left:4px; }
+.mx-me-head { display:flex; align-items:center; gap:10px; flex-wrap:wrap; margin:6px 0; }
+.mx-me-head .mx-me-tag { flex:none; font-family:var(--font-mono); font-weight:700; }
+.mx-me-head .mx-me-air { flex-direction:row; min-height:0; }
+.mx-me-head .mx-me-st { flex:1 1 auto; }
+.mx-mebank { display:flex; flex-direction:column; gap:8px; margin:10px 0; padding:10px 12px;
+    border:1px solid var(--border-soft); border-radius:6px; background:var(--bg-input); }
+.mx-mebank .mx-me { display:flex; flex-direction:column; }
+.mx-me-take { display:flex; flex-wrap:wrap; gap:10px 16px; align-items:flex-end; }
+.mx-me-take .mx-exec { margin-top:0; }
+.mx-dsk-global { margin-top:10px; }
+.mx-out-me { flex:none; }
+/* Assistant, plusieurs M/E (0.23.76) : bancs des M/E 2..n au-dessus du schéma de la M/E 1 ; la source
+ * « M/E k » (ré-entrée) en tirets d'accent, comme la touche du pupitre (ctl-bus--reentry). */
+.mxw-sch.mxw-sch-me { margin-bottom:8px; }
+.mxw-sch .box-reentry { fill:var(--bg-elev); stroke:var(--accent); stroke-width:1.6; stroke-dasharray:6 3; }
+.mxw-sch .ln-reentry { stroke:var(--accent); fill:none; stroke-width:1.6; stroke-dasharray:6 3; }
+.mxw-sch .t-acc { fill:var(--accent); font-size:11px; font-weight:700; }

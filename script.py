@@ -2617,6 +2617,10 @@ def _me_doc(k):
                         composite=M["preset"].get("composite")),
             keyers=_keyers_pub(), n_keyers=nk, next_targets=_targets_pub(),
             linked=bool(M["linked"]), default_dissolve_ms=M["default_dissolve_ms"],
+            # flat copies read by the macro parameter tree (0.23.76, element « M/E k » : path
+            # mes.<k-1>.<field>, the same fields as the POST of /me/preset and /me/config)
+            mode=M["preset"]["mode"], wipe=dict(M["preset"]["wipe"]), composite=M["preset"].get("composite"),
+            dissolve_ms=M["default_dissolve_ms"],
             pvw_published=(HAS_PVW if k == 1 else bool(M["pvw_on"])),
             pvw_shm=((SHM_OUT_PVW if HAS_PVW else None) if k == 1 else (M["pvw_shm"] if M["pvw_on"] else None)),
             outputs=[o["id"] for o in OUTPUTS if o.get("me", 1) == k],
@@ -2788,6 +2792,11 @@ def _state_doc():
         s["linked"] = bool(state["linked"])
         s["me_order"] = list(_me_topo(_me_graph()) or [])
         s["me"] = dict((str(_k), _me_brief(_k)) for _k in range(1, N_MES + 1))
+        # Element counts of the macro parameter tree (0.23.76, `count_from` reads a top-level key):
+        # one « M/E <k> » element per M/E from 2 M/Es, keyers of M/E k (0 = not deployed).
+        s["n_mes_multi"] = N_MES if N_MES > 1 else 0
+        for _k in range(2, MAX_MES + 1):
+            s["n_keyers_me%d" % _k] = ME_N_KEYERS[_k - 1] if _k <= N_MES else 0
         # M/E absentes : présentes à vide — un état de macro `me.<k>.*` reste lisible quel que soit
         # le nombre de M/E déployées (comme outputs_tally).
         for _k in range(N_MES + 1, MAX_MES + 1):
@@ -3056,6 +3065,29 @@ def _me_of_body(body, allow_list=False):
         ks = [_me_one(x) for x in v]
         return None if None in ks else sorted(set(ks))
     return _me_one(v)
+
+
+# M/E-addressed ALIASES (0.23.76) for the macro parameter tree, which posts one fixed endpoint per
+# leaf with the element's index (`idx`, from 0) — no free field to name the M/E. `/me/<k>/<route>` is
+# <route> on M/E k (keyers of M/E k: `idx` stays the keyer); `/me/preset` and `/me/config` address the
+# M/E of `idx` (element « M/E <idx+1> »). /me/linked is not an alias.
+_ME_ALIAS_IDX = ("/me/preset", "/me/config")
+
+
+def _me_alias(path, body):
+    """(route, body) of an M/E alias, or None. An unreadable M/E becomes 0, refused (400 me_range)."""
+    b = dict(body) if isinstance(body, dict) else dict()
+    if path in _ME_ALIAS_IDX:
+        if "idx" in b:
+            try:
+                b["me"] = int(b.pop("idx")) + 1
+            except (TypeError, ValueError):
+                b["me"] = 0
+        return path[3:], b
+    if path.startswith("/me/") and path[4:5].isdigit() and path[5:6] == "/" and len(path) > 6:
+        b["me"] = int(path[4])
+        return path[5:], b
+    return None
 
 
 def _take_group(me):
@@ -3569,6 +3601,13 @@ class ControlHandler(BaseHTTPRequestHandler):
             # Le résumé porte le volet entier (≈ 600 octets) : la liste de la bibliothèque dessine
             # ses vignettes sans relire chaque sauvegarde.
             self._reply(200, {{"kind": LIBRARY_KIND, "payload": payload, "summary": {{"composite": payload}}}})
+        elif self.path == "/me/sources":
+            # Live options of the macro actions (0.23.76): the programs of the M/Es usable as a source
+            # (re-entry, "me<k>" — none on a 1-M/E mixer) and the M/E numbers of this mixer.
+            self._reply(200, dict(items=([dict(value="me%d" % k, label="M/E %d" % k) for k in range(1, N_MES + 1)]
+                                         if N_MES > 1 else []),
+                                  mes=[dict(value=k, label="M/E %d" % k) for k in range(1, N_MES + 1)],
+                                  n_mes=N_MES))
         elif self.path == "/keyer/presets":
             # Liste vivante des sauvegardes (options_endpoint de l'action de macro) + leur contenu.
             with state_lock:
@@ -3581,6 +3620,9 @@ class ControlHandler(BaseHTTPRequestHandler):
 
     def _do_POST_serial(self):
         body = self._read_json()
+        alias = _me_alias(self.path, body)
+        if alias is not None:
+            self.path, body = alias
         if self.path.startswith("/dsk/"):
             self._dsk_post(body)
             return

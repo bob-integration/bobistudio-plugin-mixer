@@ -13,7 +13,7 @@
     "mode": "mixer",
     "desc_i18n": "settings.js.skh_desc_mixer"
   },
-  "version": "0.23.75",
+  "version": "0.23.76",
   "requires": {"core_min": "0.9.14"},
   "description": "Mélangeur N→PGM/CLEAN/PVW : N entrées (1-20), bus PGM (+ 1 à 4 keyers amont et 0 à 2 DSK aval, chacun dve/linear/luma/chroma/motif/page web), CLEAN, PVW, transitions (cut/dissolve/wipe). Piloté à chaud (page Traitements + pupitre ATEM). 1 à 4 M/E dans un même conteneur (`mes`), ré-entrée d'une M/E dans une autre, prise liée. Mode tranche MXL opt-in (slice_mode).",
   "nav": {
@@ -455,7 +455,33 @@
       "/keyer/4/preview.png",
       "/library/capture",
       "/library/recall",
-      "/me/linked"
+      "/me/linked",
+      "/me/preset",
+      "/me/config",
+      "/me/2/keyer/type",
+      "/me/2/keyer/transform",
+      "/me/2/keyer/mask",
+      "/me/2/keyer/key",
+      "/me/2/keyer/chroma",
+      "/me/2/keyer/pattern",
+      "/me/2/keyer/rate",
+      "/me/2/keyer/web",
+      "/me/3/keyer/type",
+      "/me/3/keyer/transform",
+      "/me/3/keyer/mask",
+      "/me/3/keyer/key",
+      "/me/3/keyer/chroma",
+      "/me/3/keyer/pattern",
+      "/me/3/keyer/rate",
+      "/me/3/keyer/web",
+      "/me/4/keyer/type",
+      "/me/4/keyer/transform",
+      "/me/4/keyer/mask",
+      "/me/4/keyer/key",
+      "/me/4/keyer/chroma",
+      "/me/4/keyer/pattern",
+      "/me/4/keyer/rate",
+      "/me/4/keyer/web"
     ],
     "read_endpoints": [
       "/state",
@@ -469,7 +495,8 @@
       "/keyer/2/preview.png",
       "/keyer/3/preview.png",
       "/keyer/4/preview.png",
-      "/library/capture"
+      "/library/capture",
+      "/me/sources"
     ],
     "persist": {
       "param": "delays",
@@ -536,7 +563,33 @@
         "/outputs",
         "/library/recall",
         "/me/linked",
-        "/config"
+        "/config",
+        "/me/preset",
+        "/me/config",
+        "/me/2/keyer/type",
+        "/me/2/keyer/transform",
+        "/me/2/keyer/mask",
+        "/me/2/keyer/key",
+        "/me/2/keyer/chroma",
+        "/me/2/keyer/pattern",
+        "/me/2/keyer/rate",
+        "/me/2/keyer/web",
+        "/me/3/keyer/type",
+        "/me/3/keyer/transform",
+        "/me/3/keyer/mask",
+        "/me/3/keyer/key",
+        "/me/3/keyer/chroma",
+        "/me/3/keyer/pattern",
+        "/me/3/keyer/rate",
+        "/me/3/keyer/web",
+        "/me/4/keyer/type",
+        "/me/4/keyer/transform",
+        "/me/4/keyer/mask",
+        "/me/4/keyer/key",
+        "/me/4/keyer/chroma",
+        "/me/4/keyer/pattern",
+        "/me/4/keyer/rate",
+        "/me/4/keyer/web"
       ]
     },
     "recall": {
@@ -1393,6 +1446,1091 @@
             }
           }
         ]
+      },
+      {
+        "count_from": "n_mes_multi",
+        "path_prefix": "mes",
+        "label": "M/E",
+        "id_prefix": "me",
+        "box_groups": [
+          {
+            "label": "Transition",
+            "endpoint": "/me/preset",
+            "fields": {
+              "mode": {
+                "label": "Type",
+                "type": "enum",
+                "options": [
+                  "dissolve",
+                  "additif",
+                  "wipe"
+                ],
+                "default": "dissolve"
+              },
+              "composite": {
+                "label": "Volet composé (nom ; vide = volet simple)",
+                "type": "text",
+                "default": ""
+              }
+            }
+          },
+          {
+            "label": "Volet (wipe)",
+            "endpoint": "/me/preset",
+            "wrap": "wipe",
+            "fields": {
+              "direction": {
+                "label": "Forme",
+                "type": "enum",
+                "options": [
+                  "linear",
+                  "iris",
+                  "box",
+                  "diamond",
+                  "star",
+                  "heart",
+                  "clock"
+                ],
+                "default": "linear"
+              },
+              "angle": {
+                "label": "Angle (linéaire : direction ; formes : rotation)",
+                "type": "angle",
+                "min": 0,
+                "max": 360,
+                "default": 0
+              },
+              "center_x": {
+                "label": "Centre X",
+                "type": "position",
+                "min": 0,
+                "max": 1,
+                "default": 0.5
+              },
+              "center_y": {
+                "label": "Centre Y",
+                "type": "position",
+                "min": 0,
+                "max": 1,
+                "default": 0.5
+              },
+              "symmetry": {
+                "label": "Symétrie (linéaire : porte coulissante ; horloge : deux aiguilles)",
+                "type": "bool",
+                "default": false
+              },
+              "repeat": {
+                "label": "Répétition (bandes ou formes)",
+                "type": "number",
+                "min": 1,
+                "max": 16,
+                "step": 1,
+                "default": 1
+              },
+              "reverse": {
+                "label": "Inverser",
+                "type": "bool",
+                "default": false
+              },
+              "softness": {
+                "label": "Adoucissement",
+                "type": "ratio",
+                "min": 0,
+                "max": 1,
+                "default": 0.1
+              },
+              "alternate": {
+                "label": "N/R (sens alterné à chaque volet)",
+                "type": "bool",
+                "default": false
+              },
+              "border_width": {
+                "label": "Bordure : largeur",
+                "type": "ratio",
+                "min": 0,
+                "max": 0.5,
+                "default": 0
+              },
+              "border_color": {
+                "label": "Bordure : couleur (#RRGGBB)",
+                "type": "text",
+                "default": "#ffffff"
+              },
+              "border_soft_in": {
+                "label": "Bordure : douceur interne (côté source qui part)",
+                "type": "ratio",
+                "min": 0,
+                "max": 1,
+                "default": 0
+              },
+              "border_soft_out": {
+                "label": "Bordure : douceur externe (côté source qui arrive)",
+                "type": "ratio",
+                "min": 0,
+                "max": 1,
+                "default": 0
+              }
+            }
+          },
+          {
+            "label": "Réglages",
+            "endpoint": "/me/config",
+            "fields": {
+              "dissolve_ms": {
+                "label": "Fondu par défaut",
+                "type": "duration",
+                "min": 0,
+                "max": 10000,
+                "default": 500
+              }
+            }
+          }
+        ]
+      },
+      {
+        "count_from": "n_keyers_me2",
+        "path_prefix": "mes.1.keyers",
+        "label": "M/E 2 · Keyer",
+        "id_prefix": "me2k",
+        "box_groups": [
+          {
+            "label": "M/E 2 · Keyer · type",
+            "endpoint": "/me/2/keyer/type",
+            "fields": {
+              "type": {
+                "label": "Type de découpe (web : page HTML)",
+                "type": "enum",
+                "options": [
+                  "dve",
+                  "linear",
+                  "luma",
+                  "chroma",
+                  "pattern",
+                  "web"
+                ],
+                "default": "dve"
+              }
+            }
+          },
+          {
+            "label": "M/E 2 · Keyer · position et taille (fly)",
+            "endpoint": "/me/2/keyer/transform",
+            "fields": {
+              "x": {
+                "label": "Position X",
+                "type": "position",
+                "min": 0,
+                "max": 1,
+                "default": 0.5
+              },
+              "y": {
+                "label": "Position Y",
+                "type": "position",
+                "min": 0,
+                "max": 1,
+                "default": 0.5
+              },
+              "scale": {
+                "label": "Taille",
+                "type": "scale",
+                "min": 0.05,
+                "max": 1,
+                "default": 1
+              },
+              "border_width": {
+                "label": "Bordure (dve)",
+                "type": "pixels",
+                "min": 0,
+                "max": 50,
+                "default": 0
+              }
+            }
+          },
+          {
+            "label": "M/E 2 · Keyer · masque",
+            "endpoint": "/me/2/keyer/mask",
+            "wrap": "mask",
+            "fields": {
+              "left": {
+                "label": "Masque gauche",
+                "type": "ratio",
+                "min": 0,
+                "max": 1,
+                "default": 0
+              },
+              "right": {
+                "label": "Masque droite",
+                "type": "ratio",
+                "min": 0,
+                "max": 1,
+                "default": 0
+              },
+              "top": {
+                "label": "Masque haut",
+                "type": "ratio",
+                "min": 0,
+                "max": 1,
+                "default": 0
+              },
+              "bottom": {
+                "label": "Masque bas",
+                "type": "ratio",
+                "min": 0,
+                "max": 1,
+                "default": 0
+              }
+            }
+          },
+          {
+            "label": "M/E 2 · Keyer · découpe (linear, luma ; inverser : tous)",
+            "endpoint": "/me/2/keyer/key",
+            "fields": {
+              "clip": {
+                "label": "Seuil (clip)",
+                "type": "ratio",
+                "min": 0,
+                "max": 1,
+                "default": 0
+              },
+              "gain": {
+                "label": "Gain",
+                "type": "number",
+                "min": 0.1,
+                "max": 20,
+                "step": 0.1,
+                "default": 1
+              },
+              "invert": {
+                "label": "Inverser la découpe",
+                "type": "bool",
+                "default": false
+              }
+            }
+          },
+          {
+            "label": "M/E 2 · Keyer · chroma",
+            "endpoint": "/me/2/keyer/chroma",
+            "fields": {
+              "chroma_color": {
+                "label": "Couleur de clé (#RRGGBB)",
+                "type": "text",
+                "default": "#00b140"
+              },
+              "chroma_tol": {
+                "label": "Tolérance",
+                "type": "ratio",
+                "min": 0,
+                "max": 1,
+                "default": 0.2
+              },
+              "chroma_soft": {
+                "label": "Douceur",
+                "type": "ratio",
+                "min": 0,
+                "max": 1,
+                "default": 0.15
+              },
+              "chroma_spill": {
+                "label": "Suppression du débordement",
+                "type": "ratio",
+                "min": 0,
+                "max": 1,
+                "default": 0.5
+              }
+            }
+          },
+          {
+            "label": "M/E 2 · Keyer · motif",
+            "endpoint": "/me/2/keyer/pattern",
+            "fields": {
+              "pattern": {
+                "label": "Forme",
+                "type": "enum",
+                "options": [
+                  "linear",
+                  "iris",
+                  "box",
+                  "diamond",
+                  "star",
+                  "heart",
+                  "clock"
+                ],
+                "default": "iris"
+              },
+              "pattern_size": {
+                "label": "Taille du motif",
+                "type": "ratio",
+                "min": 0,
+                "max": 1,
+                "default": 0.5
+              },
+              "pattern_x": {
+                "label": "Position X du motif",
+                "type": "position",
+                "min": 0,
+                "max": 1,
+                "default": 0.5
+              },
+              "pattern_y": {
+                "label": "Position Y du motif",
+                "type": "position",
+                "min": 0,
+                "max": 1,
+                "default": 0.5
+              },
+              "pattern_soft": {
+                "label": "Douceur du motif",
+                "type": "ratio",
+                "min": 0,
+                "max": 1,
+                "default": 0.1
+              },
+              "pattern_angle": {
+                "label": "Angle du motif",
+                "type": "angle",
+                "min": 0,
+                "max": 360,
+                "default": 0
+              },
+              "pattern_repeat": {
+                "label": "Répétition du motif",
+                "type": "number",
+                "min": 1,
+                "max": 16,
+                "step": 1,
+                "default": 1
+              },
+              "pattern_border": {
+                "label": "Bordure du motif : largeur",
+                "type": "ratio",
+                "min": 0,
+                "max": 0.5,
+                "default": 0
+              },
+              "pattern_border_color": {
+                "label": "Bordure du motif : couleur (#RRGGBB)",
+                "type": "text",
+                "default": "#ffffff"
+              },
+              "pattern_border_soft_in": {
+                "label": "Bordure du motif : douceur interne (côté fond)",
+                "type": "ratio",
+                "min": 0,
+                "max": 1,
+                "default": 0
+              },
+              "pattern_border_soft_out": {
+                "label": "Bordure du motif : douceur externe (côté fill)",
+                "type": "ratio",
+                "min": 0,
+                "max": 1,
+                "default": 0
+              },
+              "pattern_composite": {
+                "label": "Motif : volet composé (nom ; vide = forme simple)",
+                "type": "text",
+                "default": ""
+              }
+            }
+          },
+          {
+            "label": "M/E 2 · Keyer · AUTO",
+            "endpoint": "/me/2/keyer/rate",
+            "fields": {
+              "auto_ms": {
+                "label": "Durée de l'AUTO",
+                "type": "duration",
+                "min": 0,
+                "max": 10000,
+                "default": 500
+              },
+              "auto_mode": {
+                "label": "Type de l'AUTO",
+                "type": "enum",
+                "options": [
+                  "mix",
+                  "wipe"
+                ],
+                "default": "mix"
+              },
+              "auto_dir": {
+                "label": "Motif du volet de l'AUTO",
+                "type": "enum",
+                "options": [
+                  "horizontal",
+                  "vertical",
+                  "diagonal",
+                  "linear",
+                  "iris",
+                  "box",
+                  "diamond",
+                  "star",
+                  "heart",
+                  "clock"
+                ],
+                "default": "horizontal"
+              },
+              "auto_rev": {
+                "label": "Volet de l'AUTO inversé",
+                "type": "bool",
+                "default": false
+              },
+              "auto_soft": {
+                "label": "Adoucissement du volet de l'AUTO",
+                "type": "ratio",
+                "min": 0,
+                "max": 1,
+                "default": 0.1
+              },
+              "auto_alt": {
+                "label": "N/R de l'AUTO (sens alterné)",
+                "type": "bool",
+                "default": false
+              }
+            }
+          },
+          {
+            "label": "M/E 2 · Keyer · page web",
+            "endpoint": "/me/2/keyer/web",
+            "fields": {
+              "url": {
+                "label": "URL de la page (type web)",
+                "type": "text",
+                "default": ""
+              }
+            }
+          }
+        ]
+      },
+      {
+        "count_from": "n_keyers_me3",
+        "path_prefix": "mes.2.keyers",
+        "label": "M/E 3 · Keyer",
+        "id_prefix": "me3k",
+        "box_groups": [
+          {
+            "label": "M/E 3 · Keyer · type",
+            "endpoint": "/me/3/keyer/type",
+            "fields": {
+              "type": {
+                "label": "Type de découpe (web : page HTML)",
+                "type": "enum",
+                "options": [
+                  "dve",
+                  "linear",
+                  "luma",
+                  "chroma",
+                  "pattern",
+                  "web"
+                ],
+                "default": "dve"
+              }
+            }
+          },
+          {
+            "label": "M/E 3 · Keyer · position et taille (fly)",
+            "endpoint": "/me/3/keyer/transform",
+            "fields": {
+              "x": {
+                "label": "Position X",
+                "type": "position",
+                "min": 0,
+                "max": 1,
+                "default": 0.5
+              },
+              "y": {
+                "label": "Position Y",
+                "type": "position",
+                "min": 0,
+                "max": 1,
+                "default": 0.5
+              },
+              "scale": {
+                "label": "Taille",
+                "type": "scale",
+                "min": 0.05,
+                "max": 1,
+                "default": 1
+              },
+              "border_width": {
+                "label": "Bordure (dve)",
+                "type": "pixels",
+                "min": 0,
+                "max": 50,
+                "default": 0
+              }
+            }
+          },
+          {
+            "label": "M/E 3 · Keyer · masque",
+            "endpoint": "/me/3/keyer/mask",
+            "wrap": "mask",
+            "fields": {
+              "left": {
+                "label": "Masque gauche",
+                "type": "ratio",
+                "min": 0,
+                "max": 1,
+                "default": 0
+              },
+              "right": {
+                "label": "Masque droite",
+                "type": "ratio",
+                "min": 0,
+                "max": 1,
+                "default": 0
+              },
+              "top": {
+                "label": "Masque haut",
+                "type": "ratio",
+                "min": 0,
+                "max": 1,
+                "default": 0
+              },
+              "bottom": {
+                "label": "Masque bas",
+                "type": "ratio",
+                "min": 0,
+                "max": 1,
+                "default": 0
+              }
+            }
+          },
+          {
+            "label": "M/E 3 · Keyer · découpe (linear, luma ; inverser : tous)",
+            "endpoint": "/me/3/keyer/key",
+            "fields": {
+              "clip": {
+                "label": "Seuil (clip)",
+                "type": "ratio",
+                "min": 0,
+                "max": 1,
+                "default": 0
+              },
+              "gain": {
+                "label": "Gain",
+                "type": "number",
+                "min": 0.1,
+                "max": 20,
+                "step": 0.1,
+                "default": 1
+              },
+              "invert": {
+                "label": "Inverser la découpe",
+                "type": "bool",
+                "default": false
+              }
+            }
+          },
+          {
+            "label": "M/E 3 · Keyer · chroma",
+            "endpoint": "/me/3/keyer/chroma",
+            "fields": {
+              "chroma_color": {
+                "label": "Couleur de clé (#RRGGBB)",
+                "type": "text",
+                "default": "#00b140"
+              },
+              "chroma_tol": {
+                "label": "Tolérance",
+                "type": "ratio",
+                "min": 0,
+                "max": 1,
+                "default": 0.2
+              },
+              "chroma_soft": {
+                "label": "Douceur",
+                "type": "ratio",
+                "min": 0,
+                "max": 1,
+                "default": 0.15
+              },
+              "chroma_spill": {
+                "label": "Suppression du débordement",
+                "type": "ratio",
+                "min": 0,
+                "max": 1,
+                "default": 0.5
+              }
+            }
+          },
+          {
+            "label": "M/E 3 · Keyer · motif",
+            "endpoint": "/me/3/keyer/pattern",
+            "fields": {
+              "pattern": {
+                "label": "Forme",
+                "type": "enum",
+                "options": [
+                  "linear",
+                  "iris",
+                  "box",
+                  "diamond",
+                  "star",
+                  "heart",
+                  "clock"
+                ],
+                "default": "iris"
+              },
+              "pattern_size": {
+                "label": "Taille du motif",
+                "type": "ratio",
+                "min": 0,
+                "max": 1,
+                "default": 0.5
+              },
+              "pattern_x": {
+                "label": "Position X du motif",
+                "type": "position",
+                "min": 0,
+                "max": 1,
+                "default": 0.5
+              },
+              "pattern_y": {
+                "label": "Position Y du motif",
+                "type": "position",
+                "min": 0,
+                "max": 1,
+                "default": 0.5
+              },
+              "pattern_soft": {
+                "label": "Douceur du motif",
+                "type": "ratio",
+                "min": 0,
+                "max": 1,
+                "default": 0.1
+              },
+              "pattern_angle": {
+                "label": "Angle du motif",
+                "type": "angle",
+                "min": 0,
+                "max": 360,
+                "default": 0
+              },
+              "pattern_repeat": {
+                "label": "Répétition du motif",
+                "type": "number",
+                "min": 1,
+                "max": 16,
+                "step": 1,
+                "default": 1
+              },
+              "pattern_border": {
+                "label": "Bordure du motif : largeur",
+                "type": "ratio",
+                "min": 0,
+                "max": 0.5,
+                "default": 0
+              },
+              "pattern_border_color": {
+                "label": "Bordure du motif : couleur (#RRGGBB)",
+                "type": "text",
+                "default": "#ffffff"
+              },
+              "pattern_border_soft_in": {
+                "label": "Bordure du motif : douceur interne (côté fond)",
+                "type": "ratio",
+                "min": 0,
+                "max": 1,
+                "default": 0
+              },
+              "pattern_border_soft_out": {
+                "label": "Bordure du motif : douceur externe (côté fill)",
+                "type": "ratio",
+                "min": 0,
+                "max": 1,
+                "default": 0
+              },
+              "pattern_composite": {
+                "label": "Motif : volet composé (nom ; vide = forme simple)",
+                "type": "text",
+                "default": ""
+              }
+            }
+          },
+          {
+            "label": "M/E 3 · Keyer · AUTO",
+            "endpoint": "/me/3/keyer/rate",
+            "fields": {
+              "auto_ms": {
+                "label": "Durée de l'AUTO",
+                "type": "duration",
+                "min": 0,
+                "max": 10000,
+                "default": 500
+              },
+              "auto_mode": {
+                "label": "Type de l'AUTO",
+                "type": "enum",
+                "options": [
+                  "mix",
+                  "wipe"
+                ],
+                "default": "mix"
+              },
+              "auto_dir": {
+                "label": "Motif du volet de l'AUTO",
+                "type": "enum",
+                "options": [
+                  "horizontal",
+                  "vertical",
+                  "diagonal",
+                  "linear",
+                  "iris",
+                  "box",
+                  "diamond",
+                  "star",
+                  "heart",
+                  "clock"
+                ],
+                "default": "horizontal"
+              },
+              "auto_rev": {
+                "label": "Volet de l'AUTO inversé",
+                "type": "bool",
+                "default": false
+              },
+              "auto_soft": {
+                "label": "Adoucissement du volet de l'AUTO",
+                "type": "ratio",
+                "min": 0,
+                "max": 1,
+                "default": 0.1
+              },
+              "auto_alt": {
+                "label": "N/R de l'AUTO (sens alterné)",
+                "type": "bool",
+                "default": false
+              }
+            }
+          },
+          {
+            "label": "M/E 3 · Keyer · page web",
+            "endpoint": "/me/3/keyer/web",
+            "fields": {
+              "url": {
+                "label": "URL de la page (type web)",
+                "type": "text",
+                "default": ""
+              }
+            }
+          }
+        ]
+      },
+      {
+        "count_from": "n_keyers_me4",
+        "path_prefix": "mes.3.keyers",
+        "label": "M/E 4 · Keyer",
+        "id_prefix": "me4k",
+        "box_groups": [
+          {
+            "label": "M/E 4 · Keyer · type",
+            "endpoint": "/me/4/keyer/type",
+            "fields": {
+              "type": {
+                "label": "Type de découpe (web : page HTML)",
+                "type": "enum",
+                "options": [
+                  "dve",
+                  "linear",
+                  "luma",
+                  "chroma",
+                  "pattern",
+                  "web"
+                ],
+                "default": "dve"
+              }
+            }
+          },
+          {
+            "label": "M/E 4 · Keyer · position et taille (fly)",
+            "endpoint": "/me/4/keyer/transform",
+            "fields": {
+              "x": {
+                "label": "Position X",
+                "type": "position",
+                "min": 0,
+                "max": 1,
+                "default": 0.5
+              },
+              "y": {
+                "label": "Position Y",
+                "type": "position",
+                "min": 0,
+                "max": 1,
+                "default": 0.5
+              },
+              "scale": {
+                "label": "Taille",
+                "type": "scale",
+                "min": 0.05,
+                "max": 1,
+                "default": 1
+              },
+              "border_width": {
+                "label": "Bordure (dve)",
+                "type": "pixels",
+                "min": 0,
+                "max": 50,
+                "default": 0
+              }
+            }
+          },
+          {
+            "label": "M/E 4 · Keyer · masque",
+            "endpoint": "/me/4/keyer/mask",
+            "wrap": "mask",
+            "fields": {
+              "left": {
+                "label": "Masque gauche",
+                "type": "ratio",
+                "min": 0,
+                "max": 1,
+                "default": 0
+              },
+              "right": {
+                "label": "Masque droite",
+                "type": "ratio",
+                "min": 0,
+                "max": 1,
+                "default": 0
+              },
+              "top": {
+                "label": "Masque haut",
+                "type": "ratio",
+                "min": 0,
+                "max": 1,
+                "default": 0
+              },
+              "bottom": {
+                "label": "Masque bas",
+                "type": "ratio",
+                "min": 0,
+                "max": 1,
+                "default": 0
+              }
+            }
+          },
+          {
+            "label": "M/E 4 · Keyer · découpe (linear, luma ; inverser : tous)",
+            "endpoint": "/me/4/keyer/key",
+            "fields": {
+              "clip": {
+                "label": "Seuil (clip)",
+                "type": "ratio",
+                "min": 0,
+                "max": 1,
+                "default": 0
+              },
+              "gain": {
+                "label": "Gain",
+                "type": "number",
+                "min": 0.1,
+                "max": 20,
+                "step": 0.1,
+                "default": 1
+              },
+              "invert": {
+                "label": "Inverser la découpe",
+                "type": "bool",
+                "default": false
+              }
+            }
+          },
+          {
+            "label": "M/E 4 · Keyer · chroma",
+            "endpoint": "/me/4/keyer/chroma",
+            "fields": {
+              "chroma_color": {
+                "label": "Couleur de clé (#RRGGBB)",
+                "type": "text",
+                "default": "#00b140"
+              },
+              "chroma_tol": {
+                "label": "Tolérance",
+                "type": "ratio",
+                "min": 0,
+                "max": 1,
+                "default": 0.2
+              },
+              "chroma_soft": {
+                "label": "Douceur",
+                "type": "ratio",
+                "min": 0,
+                "max": 1,
+                "default": 0.15
+              },
+              "chroma_spill": {
+                "label": "Suppression du débordement",
+                "type": "ratio",
+                "min": 0,
+                "max": 1,
+                "default": 0.5
+              }
+            }
+          },
+          {
+            "label": "M/E 4 · Keyer · motif",
+            "endpoint": "/me/4/keyer/pattern",
+            "fields": {
+              "pattern": {
+                "label": "Forme",
+                "type": "enum",
+                "options": [
+                  "linear",
+                  "iris",
+                  "box",
+                  "diamond",
+                  "star",
+                  "heart",
+                  "clock"
+                ],
+                "default": "iris"
+              },
+              "pattern_size": {
+                "label": "Taille du motif",
+                "type": "ratio",
+                "min": 0,
+                "max": 1,
+                "default": 0.5
+              },
+              "pattern_x": {
+                "label": "Position X du motif",
+                "type": "position",
+                "min": 0,
+                "max": 1,
+                "default": 0.5
+              },
+              "pattern_y": {
+                "label": "Position Y du motif",
+                "type": "position",
+                "min": 0,
+                "max": 1,
+                "default": 0.5
+              },
+              "pattern_soft": {
+                "label": "Douceur du motif",
+                "type": "ratio",
+                "min": 0,
+                "max": 1,
+                "default": 0.1
+              },
+              "pattern_angle": {
+                "label": "Angle du motif",
+                "type": "angle",
+                "min": 0,
+                "max": 360,
+                "default": 0
+              },
+              "pattern_repeat": {
+                "label": "Répétition du motif",
+                "type": "number",
+                "min": 1,
+                "max": 16,
+                "step": 1,
+                "default": 1
+              },
+              "pattern_border": {
+                "label": "Bordure du motif : largeur",
+                "type": "ratio",
+                "min": 0,
+                "max": 0.5,
+                "default": 0
+              },
+              "pattern_border_color": {
+                "label": "Bordure du motif : couleur (#RRGGBB)",
+                "type": "text",
+                "default": "#ffffff"
+              },
+              "pattern_border_soft_in": {
+                "label": "Bordure du motif : douceur interne (côté fond)",
+                "type": "ratio",
+                "min": 0,
+                "max": 1,
+                "default": 0
+              },
+              "pattern_border_soft_out": {
+                "label": "Bordure du motif : douceur externe (côté fill)",
+                "type": "ratio",
+                "min": 0,
+                "max": 1,
+                "default": 0
+              },
+              "pattern_composite": {
+                "label": "Motif : volet composé (nom ; vide = forme simple)",
+                "type": "text",
+                "default": ""
+              }
+            }
+          },
+          {
+            "label": "M/E 4 · Keyer · AUTO",
+            "endpoint": "/me/4/keyer/rate",
+            "fields": {
+              "auto_ms": {
+                "label": "Durée de l'AUTO",
+                "type": "duration",
+                "min": 0,
+                "max": 10000,
+                "default": 500
+              },
+              "auto_mode": {
+                "label": "Type de l'AUTO",
+                "type": "enum",
+                "options": [
+                  "mix",
+                  "wipe"
+                ],
+                "default": "mix"
+              },
+              "auto_dir": {
+                "label": "Motif du volet de l'AUTO",
+                "type": "enum",
+                "options": [
+                  "horizontal",
+                  "vertical",
+                  "diagonal",
+                  "linear",
+                  "iris",
+                  "box",
+                  "diamond",
+                  "star",
+                  "heart",
+                  "clock"
+                ],
+                "default": "horizontal"
+              },
+              "auto_rev": {
+                "label": "Volet de l'AUTO inversé",
+                "type": "bool",
+                "default": false
+              },
+              "auto_soft": {
+                "label": "Adoucissement du volet de l'AUTO",
+                "type": "ratio",
+                "min": 0,
+                "max": 1,
+                "default": 0.1
+              },
+              "auto_alt": {
+                "label": "N/R de l'AUTO (sens alterné)",
+                "type": "bool",
+                "default": false
+              }
+            }
+          },
+          {
+            "label": "M/E 4 · Keyer · page web",
+            "endpoint": "/me/4/keyer/web",
+            "fields": {
+              "url": {
+                "label": "URL de la page (type web)",
+                "type": "text",
+                "default": ""
+              }
+            }
+          }
+        ]
       }
     ]
   },
@@ -1408,7 +2546,9 @@
           "type": "number",
           "default": 1,
           "min": 1,
-          "max": 4
+          "max": 4,
+          "options_endpoint": "/me/sources",
+          "options_path": "mes"
         }
       ],
       "help": "Transition à la durée de fondu du mélangeur (réglage dissolve_ms). L'ancien libellé « Take (cut) » mentait : sans durée, /take a toujours fondu."
@@ -1427,7 +2567,9 @@
           "type": "number",
           "default": 1,
           "min": 1,
-          "max": 4
+          "max": 4,
+          "options_endpoint": "/me/sources",
+          "options_path": "mes"
         }
       ]
     },
@@ -1443,7 +2585,9 @@
           "type": "number",
           "default": 1,
           "min": 1,
-          "max": 4
+          "max": 4,
+          "options_endpoint": "/me/sources",
+          "options_path": "mes"
         },
         {
           "key": "linked",
@@ -1471,7 +2615,9 @@
           "type": "number",
           "default": 1,
           "min": 1,
-          "max": 4
+          "max": 4,
+          "options_endpoint": "/me/sources",
+          "options_path": "mes"
         }
       ]
     },
@@ -1493,7 +2639,111 @@
           "type": "number",
           "default": 1,
           "min": 1,
-          "max": 4
+          "max": 4,
+          "options_endpoint": "/me/sources",
+          "options_path": "mes"
+        }
+      ]
+    },
+    {
+      "id": "pgm_me",
+      "label": "M/E : programme d'une autre M/E au PGM (ré-entrée)",
+      "endpoint": "/pgm",
+      "help": "Coupe le bus PGM (BGD A) de la M/E choisie sur le programme d'une autre M/E. Une boucle entre M/E est refusée (409 me_cycle), rien n'est appliqué.",
+      "params": [
+        {
+          "key": "input",
+          "label": "Programme de la M/E",
+          "type": "text",
+          "default": "me2",
+          "options_endpoint": "/me/sources",
+          "options_path": "items"
+        },
+        {
+          "key": "me",
+          "label": "M/E (1 par défaut)",
+          "type": "number",
+          "default": 1,
+          "min": 1,
+          "max": 4,
+          "options_endpoint": "/me/sources",
+          "options_path": "mes"
+        }
+      ]
+    },
+    {
+      "id": "pvw_me",
+      "label": "M/E : programme d'une autre M/E au PVW (ré-entrée)",
+      "endpoint": "/pvw",
+      "help": "Met le programme d'une autre M/E sur le bus PVW (BGD B) de la M/E choisie. Une boucle entre M/E est refusée.",
+      "params": [
+        {
+          "key": "input",
+          "label": "Programme de la M/E",
+          "type": "text",
+          "default": "me2",
+          "options_endpoint": "/me/sources",
+          "options_path": "items"
+        },
+        {
+          "key": "me",
+          "label": "M/E (1 par défaut)",
+          "type": "number",
+          "default": 1,
+          "min": 1,
+          "max": 4,
+          "options_endpoint": "/me/sources",
+          "options_path": "mes"
+        }
+      ]
+    },
+    {
+      "id": "keyer_fill_me",
+      "label": "Keyer : source = programme d'une autre M/E (ré-entrée)",
+      "endpoint": "/keyer/input",
+      "help": "Source (fill) du keyer : le programme d'une autre M/E. Une boucle entre M/E est refusée.",
+      "params": [
+        {
+          "key": "keyer",
+          "label": "Keyer",
+          "type": "number",
+          "default": 1,
+          "options": [
+            {
+              "value": 1,
+              "label": "1"
+            },
+            {
+              "value": 2,
+              "label": "2"
+            },
+            {
+              "value": 3,
+              "label": "3"
+            },
+            {
+              "value": 4,
+              "label": "4"
+            }
+          ]
+        },
+        {
+          "key": "input",
+          "label": "Programme de la M/E",
+          "type": "text",
+          "default": "me2",
+          "options_endpoint": "/me/sources",
+          "options_path": "items"
+        },
+        {
+          "key": "me",
+          "label": "M/E (1 par défaut)",
+          "type": "number",
+          "default": 1,
+          "min": 1,
+          "max": 4,
+          "options_endpoint": "/me/sources",
+          "options_path": "mes"
         }
       ]
     },
@@ -1546,7 +2796,9 @@
           "type": "number",
           "default": 1,
           "min": 1,
-          "max": 4
+          "max": 4,
+          "options_endpoint": "/me/sources",
+          "options_path": "mes"
         }
       ]
     },
@@ -1586,7 +2838,9 @@
           "type": "number",
           "default": 1,
           "min": 1,
-          "max": 4
+          "max": 4,
+          "options_endpoint": "/me/sources",
+          "options_path": "mes"
         }
       ]
     },
@@ -1657,7 +2911,9 @@
           "type": "number",
           "default": 1,
           "min": 1,
-          "max": 4
+          "max": 4,
+          "options_endpoint": "/me/sources",
+          "options_path": "mes"
         }
       ]
     },
@@ -1713,7 +2969,9 @@
           "type": "number",
           "default": 1,
           "min": 1,
-          "max": 4
+          "max": 4,
+          "options_endpoint": "/me/sources",
+          "options_path": "mes"
         }
       ]
     },
@@ -1789,7 +3047,9 @@
           "type": "number",
           "default": 1,
           "min": 1,
-          "max": 4
+          "max": 4,
+          "options_endpoint": "/me/sources",
+          "options_path": "mes"
         }
       ]
     },
@@ -1835,7 +3095,9 @@
           "type": "number",
           "default": 1,
           "min": 1,
-          "max": 4
+          "max": 4,
+          "options_endpoint": "/me/sources",
+          "options_path": "mes"
         }
       ]
     },
@@ -1881,7 +3143,9 @@
           "type": "number",
           "default": 1,
           "min": 1,
-          "max": 4
+          "max": 4,
+          "options_endpoint": "/me/sources",
+          "options_path": "mes"
         }
       ]
     },
@@ -1920,6 +3184,16 @@
           "label": "Sur le CLEAN",
           "type": "bool",
           "default": true
+        },
+        {
+          "key": "me",
+          "label": "M/E (1 par défaut)",
+          "type": "number",
+          "default": 1,
+          "min": 1,
+          "max": 4,
+          "options_endpoint": "/me/sources",
+          "options_path": "mes"
         }
       ]
     },
@@ -2041,7 +3315,9 @@
           "type": "number",
           "default": 1,
           "min": 1,
-          "max": 4
+          "max": 4,
+          "options_endpoint": "/me/sources",
+          "options_path": "mes"
         }
       ]
     },
@@ -2087,7 +3363,9 @@
           "type": "number",
           "default": 1,
           "min": 1,
-          "max": 4
+          "max": 4,
+          "options_endpoint": "/me/sources",
+          "options_path": "mes"
         }
       ]
     },
@@ -2111,7 +3389,9 @@
           "type": "number",
           "default": 1,
           "min": 1,
-          "max": 4
+          "max": 4,
+          "options_endpoint": "/me/sources",
+          "options_path": "mes"
         }
       ]
     },
@@ -2127,7 +3407,9 @@
           "type": "number",
           "default": 1,
           "min": 1,
-          "max": 4
+          "max": 4,
+          "options_endpoint": "/me/sources",
+          "options_path": "mes"
         }
       ],
       "body": {
@@ -2199,7 +3481,9 @@
           "type": "number",
           "default": 1,
           "min": 1,
-          "max": 4
+          "max": 4,
+          "options_endpoint": "/me/sources",
+          "options_path": "mes"
         }
       ]
     },
@@ -2245,7 +3529,9 @@
           "type": "number",
           "default": 1,
           "min": 1,
-          "max": 4
+          "max": 4,
+          "options_endpoint": "/me/sources",
+          "options_path": "mes"
         }
       ]
     },
@@ -2266,7 +3552,9 @@
           "type": "number",
           "default": 1,
           "min": 1,
-          "max": 4
+          "max": 4,
+          "options_endpoint": "/me/sources",
+          "options_path": "mes"
         }
       ]
     },
@@ -2326,7 +3614,9 @@
           "type": "number",
           "default": 1,
           "min": 1,
-          "max": 4
+          "max": 4,
+          "options_endpoint": "/me/sources",
+          "options_path": "mes"
         }
       ]
     },

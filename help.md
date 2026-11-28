@@ -364,9 +364,27 @@ la M/E 1 reste le `n_keyers` général), `pvw` (PVW publié : vrai par défaut p
   `me.<k>.on_air` (visible sur une sortie qui compte pour le tally, ré-entrées comprises),
   `me.<k>.linked`, `n_mes` ; `pgm` reste celui de la M/E 1. `/state.mes` (à partir de 2 M/E) donne le
   document complet de chaque M/E ; `loop_timing.mes_ms` le temps de chaque M/E sur la boucle PGM.
-- Pas encore (étapes suivantes) : l'interface et l'assistant multi-M/E, l'arbre de paramètres par M/E,
-  le tally vert à travers les ré-entrées, le pupitre ATEM par M/E, les aperçus web des keyers d'une
-  M/E k.
+- Pas encore (étapes suivantes) : le tally vert à travers les ré-entrées, le pupitre ATEM par M/E, les
+  aperçus web des keyers d'une M/E k.
+
+## Plusieurs M/E : l'exploitation (0.23.76)
+
+- **Le pupitre complet vise une M/E** : bus, keyers, T-barre, transition et panneau de réglages. Le
+  bouton « Régler cette M/E » ou l'onglet d'une M/E l'y amène. Le choix est retenu par le poste.
+- **2 M/E** : l'autre M/E est un banc compact, dans l'ordre du signal (M/E 2 au-dessus, M/E 1
+  dessous, DSK en bas). Il a ses bus PGM/PVW, sa transition suivante, ses keyers à l'antenne, LIÉ,
+  AUTO (à sa durée) et CUT. **3 ou 4 M/E** : des onglets, allumés « ON » pour une M/E à l'antenne.
+- **Sources** : les entrées, puis « M/E k » (tirets d'accent). Une touche grisée fermerait une boucle :
+  le clic est refusé et le message nomme la boucle.
+- **SHIFT** : une page par M/E. Toutes les rangées d'une M/E sont à la même page.
+- **LIÉ** : CUT ou AUTO d'une M/E liée part avec toutes les M/E liées, sur la même image.
+- **Sorties** : la rubrique Sorties montre celles de la M/E du pupitre. Les DSK ne vont que sur la M/E 1.
+  La forme des sorties (↻) choisit la M/E de chaque sortie.
+- **Assistant** : nombre de M/E (↻), PVW et keyers de chaque M/E, M/E de chaque sortie. Le coût
+  d'une M/E s'affiche quand il est mesuré.
+- **Macros** : le champ `me` liste les M/E du mélangeur. `pgm_me`, `pvw_me` et `keyer_fill_me` prennent
+  le programme d'une autre M/E. L'arbre de paramètres a un élément « M/E k » (transition, volet, durée)
+  et « M/E k · Keyer n ».
 
 ## Plusieurs M/E : dans un seul mélangeur, ou des mélangeurs chaînés ?
 

@@ -75,6 +75,16 @@ window.MXLPlugins.mixer = (function () {
     // les autres voient « en attente de configuration ». Un mélangeur sans ce marqueur (déployé avant)
     // est configuré : ni ouverture automatique ni bandeau, l'assistant reste au ⚙ → Assistant.
     let setupPending = false, setupParams = null, setupHost = '', wizRoot = null, wizApi = null, wizLoadP = null, setupBanner = null;
+    // ── PLUSIEURS M/E (0.23.76, étape 2 ; décisions de Cyril du 28/11) ──────────────────────────────
+    // Le moteur porte 1 à 4 M/E (/state.n_mes, /state.mes[]). Le PUPITRE COMPLET (bus, keyers, T-barre,
+    // transition, panneau de réglages) vise UNE M/E, `meCur` : la page lui donne la vue de cette M/E
+    // (meView : les champs de la M/E à la place de ceux de la M/E 1) et chaque geste porte `me` (meBody).
+    // Les autres M/E : jusqu'à 2, un BANC COMPACT empilé dans l'ordre du signal (M/E 2 en haut, M/E 1
+    // dessous) — bus PGM/PVW paginés, transition suivante, keyers à l'antenne, LIÉ, AUTO, CUT ; au-delà,
+    // des ONGLETS qui gardent l'état d'antenne de chaque M/E. 1 M/E : rien de tout ça, page inchangée.
+    // Sources : les entrées, puis « M/E k » des autres M/E ; celles qui fermeraient une boucle sont
+    // grisées (aria-disabled) et le moteur les refuse au clic (409 me_cycle, message affiché).
+    let nMes=1, meCur=1, meRaw=null, mePages={}, meSel=null;
 
     /* i18n (catalogue plugin.mixer.*). Même contrat que le `tr` local plus bas, hissé au niveau du
      * module pour servir partout : clé non résolue → on garde le français passé en 2e argument. */
@@ -237,19 +247,69 @@ window.MXLPlugins.mixer = (function () {
         return {per, pages, page:p, start:p*per, end:Math.min(n,(p+1)*per), shift:true};
     }
     function busN(s){ return (s&&(s.n_inputs||(s.inputs?s.inputs.length:0)))|0; }
+    // Sources d'une rangée (0.23.76) : les entrées (v = numéro depuis 0), puis le programme des AUTRES
+    // M/E (v = "me<k>"). 1 M/E : les entrées seules — rangées identiques à 0.23.75.
+    function meOthers(me){ const o=[]; for(let k=1;k<=nMes;k++) if(k!==me) o.push(k); return nMes>1?o:[]; }
+    function srcItems(s,me){
+        const out=Array.from({length:busN(s)},(_,i)=>({v:i}));
+        meOthers(me).forEach(k=>out.push({v:'me'+k, me:k}));
+        return out;
+    }
+    function busTotal(s,me){ return busN(s)+meOthers(me==null?meCur:me).length; }
+    function srcIdx(items,sel){ if(typeof sel==='string'){ const j=items.findIndex(x=>x.v===sel); return j<0?null:j; } return sel; }
+    const jsv=v=>typeof v==='string'?`'${v.replace(/[^a-z0-9]/gi,'')}'`:String(v|0);
+    const meOf=v=>{ const m=/^me(\d)$/.exec(String(v==null?'':v)); return m?parseInt(m[1],10):0; };
+    // Nom court d'une source publiée : « #3 » pour une entrée, « M/E 2 » pour un programme.
+    function srcName(v){ const k=meOf(v); return k?'M/E '+k:(Number.isInteger(v)?'#'+(v+1):'—'); }
+    // Document d'une M/E dans /state brut (M/E 1 : `mes[0]`, ou le /state lui-même à 1 M/E).
+    function meDoc(k){ const r=meRaw; if(!r) return null; return (Array.isArray(r.mes)&&r.mes[k-1])||(k===1?r:null); }
+    // Arêtes du graphe des ré-entrées, comme le moteur (_me_srcs) : bus, deux côtés d'une transition ou
+    // de la T-barre, fill et key de chaque keyer (et des DSK pour la M/E 1).
+    function meEdges(k){
+        const d=meDoc(k); if(!d) return [];
+        const out=[d.pgm,d.pvw];
+        [d.transition,d.manual_mix&&d.manual_mix.bgd].forEach(t=>{ if(t){ out.push(t.from_idx,t.to_idx); } });
+        (d.keyers||[]).concat(k===1&&meRaw&&Array.isArray(meRaw.dsks)?meRaw.dsks:[]).forEach(x=>{ if(x){ out.push(x.input,x.key_input); } });
+        return out.map(meOf).filter(Boolean);
+    }
+    // M/E dont le programme, choisi sur la M/E `me`, fermerait une boucle : elle-même, et toute M/E qui
+    // lit déjà `me` (directement ou à travers d'autres). Même règle que le moteur (_me_would_loop).
+    function meLoopSet(me){
+        const bad=new Set();
+        for(let j=1;j<=nMes;j++){
+            if(j===me){ bad.add(j); continue; }
+            const seen=new Set(), todo=[j];
+            while(todo.length){ const x=todo.pop(); if(seen.has(x)) continue; seen.add(x); if(x===me){ bad.add(j); break; } meEdges(x).forEach(y=>todo.push(y)); }
+        }
+        return bad;
+    }
+    // Touche « M/E k » (ré-entrée) : variante du catalogue `ctl-bus--reentry` ; grisée (`aria-disabled`)
+    // si elle fermerait une boucle — toujours cliquable : le moteur refuse et la page dit pourquoi.
+    function meKeyHtml(bus, it, on, blocked, action, extra){
+        const d=meDoc(it.me), sub=d?srcName(d.pgm):'';
+        const aria=T('plugin.mixer.bus_me_aria','{bus} : programme de la M/E {k}').replace('{bus}', bus==='pgm'?'BGD A':bus==='pvw'?'BGD B':String(bus)).replace('{k}', it.me)
+            +(blocked?' — '+T('plugin.mixer.me_loop_tip','fermerait une boucle entre M/E'):'');
+        return `<button type="button" class="ctl-bus ctl-bus--panel ctl-bus--reentry mx-me-src" data-bus="${bus}" data-src="${it.v}"${extra||''}${blocked?' aria-disabled="true"':''}
+            role="radio" aria-checked="${on?'true':'false'}" aria-label="${esc(aria)}" title="${esc(aria)}" onclick="${action}"><span class="ctl-bus-cap">M/E ${it.me}<small>${esc(sub)}</small></span></button>`;
+    }
     // Les rangées de sources de l'état `s` : BGD A, BGD B, puis les rangées de keyers affichées.
     function srcRowsOf(s){
         const inputs=s.inputs||[], unw=T('plugin.mixer.unwired','non câblé'), BL={pgm:'BGD A',pvw:'BGD B'};
+        const items=srcItems(s,meCur), loops=nMes>1?meLoopSet(meCur):null;
         const rows=['pgm','pvw'].map(bus=>{ const sel=bus==='pgm'?s.pgm:s.pvw;
-            return {id:'mx-bus-'+bus, bus, sel, tag:BL[bus], labelId:'mx-'+bus+'-label',
-                key:i=>busKeyHtml(bus,i,sel===i,!!inputs[i],inputs[i]||unw,
+            return {id:'mx-bus-'+bus, bus, sel, selIdx:srcIdx(items,sel), tag:BL[bus], labelId:'mx-'+bus+'-label',
+                key:i=>{ const it=items[i];
+                    if(it.me) return meKeyHtml(bus,it,sel===it.v,loops.has(it.me),bus==='pgm'?`__mx.clickPgm(${jsv(it.v)})`:`__mx.clickPvw(${jsv(it.v)})`);
+                    return busKeyHtml(bus,i,sel===i,!!inputs[i],inputs[i]||unw,
                     T('plugin.mixer.bus_input_aria','{bus} entrée #{i}').replace('{bus}', BL[bus]).replace('{i}', i),
-                    bus==='pgm'?`__mx.clickPgm(${i})`:`__mx.clickPvw(${i})`)}; });
+                    bus==='pgm'?`__mx.clickPgm(${i})`:`__mx.clickPvw(${i})`); }}; });
         keyers.forEach((k,i)=>{
             const p=rowPref(i), lin=k.type==='linear'&&!legacyEngine;
-            const add=(field,tag)=>rows.push({id:`mx-kb-${i}-${field}`, bus:'dsk', sel:k[field], tag, labelId:`mx-kr-${i}-${field}`,
-                key:j=>busKeyHtml('dsk',j,k[field]===j,!!inputs[j],inputs[j]||unw,
-                    tag+' #'+(j+1),`__mx.keyerRowPick(${i},'${field}',${j})`,` data-kr="${i}" data-field="${field}"`)});
+            const add=(field,tag)=>rows.push({id:`mx-kb-${i}-${field}`, bus:'dsk', sel:k[field], selIdx:srcIdx(items,k[field]), tag, labelId:`mx-kr-${i}-${field}`,
+                key:j=>{ const it=items[j], ex=` data-kr="${i}" data-field="${field}"`;
+                    if(it.me) return meKeyHtml('dsk',it,k[field]===it.v,loops.has(it.me),`__mx.keyerRowPick(${i},'${field}',${jsv(it.v)})`,ex);
+                    return busKeyHtml('dsk',j,k[field]===j,!!inputs[j],inputs[j]||unw,
+                    tag+' #'+(j+1),`__mx.keyerRowPick(${i},'${field}',${j})`,ex); }});
             if(p.fill) add('input', (lin?T('plugin.mixer.k_row_fill','K{n} FILL'):T('plugin.mixer.k_row_src','K{n} SRC')).replace('{n}',i+1));
             if(p.key&&lin) add('key_input', T('plugin.mixer.k_row_key','K{n} KEY').replace('{n}',i+1));
         });
@@ -257,17 +317,18 @@ window.MXLPlugins.mixer = (function () {
     }
     // Touches d'une rangée à la page courante, et SHIFT au bout s'il le faut. L'entrée choisie sur la
     // rangée (PGM, PVW, source du keyer) tombée sur une page masquée teinte le SHIFT (ctl-bus--hint).
-    function srcKeysHtml(row,n){
-        const L=busLayout(n,busCap,busPage);
+    function srcKeysHtml(row,n,page){
+        const L=busLayout(n,busCap,page==null?busPage:page);
         let h='';
         for(let i=L.start;i<L.end;i++) h+=row.key(i);
         h=`<span class="mx-bus-keys" role="radiogroup" aria-labelledby="${row.labelId}">${h}</span>`;
         if(!L.shift) return h;
-        const range=(L.start+1)+'-'+L.end, sel=row.sel, hidden=Number.isInteger(sel)&&sel>=0&&sel<n&&(sel<L.start||sel>=L.end);
+        const range=(L.start+1)+'-'+L.end, sel=row.selIdx!==undefined?row.selIdx:row.sel, hidden=Number.isInteger(sel)&&sel>=0&&sel<n&&(sel<L.start||sel>=L.end);
         const aria=T('plugin.mixer.shift_aria','SHIFT : entrées {r} affichées, toucher pour la page suivante').replace('{r}',range)
-            +(hidden?' — '+T('plugin.mixer.shift_hidden','#{n} choisie sur une autre page').replace('{n}',sel+1):'');
+            +(hidden?' — '+(typeof row.sel==='string'?T('plugin.mixer.shift_hidden_me','{n} choisie sur une autre page').replace('{n}',srcName(row.sel))
+                :T('plugin.mixer.shift_hidden','#{n} choisie sur une autre page').replace('{n}',sel+1)):'');
         return h+`<button type="button" class="ctl-bus ctl-bus--panel mx-shift${hidden?' ctl-bus--hint':''}" data-bus="${row.bus}" data-shift="${row.id}"
-            aria-pressed="${L.page>0?'true':'false'}" aria-label="${esc(aria)}" title="${esc(aria)}" onclick="__mx.busShift()"><span class="ctl-bus-cap">${
+            aria-pressed="${L.page>0?'true':'false'}" aria-label="${esc(aria)}" title="${esc(aria)}" onclick="${row.shift||'__mx.busShift()'}"><span class="ctl-bus-cap">${
             esc(T('plugin.mixer.shift','SHIFT'))}<small>${range}</small></span></button>`;
     }
     function busRowHtml(row,n){
@@ -278,7 +339,7 @@ window.MXLPlugins.mixer = (function () {
     // et seulement celles qui ont changé : un rendu sous le doigt perdrait l'appui.
     function busRowsRender(s){
         s=s||state; if(!s) return;
-        const n=busN(s);
+        const n=busTotal(s);
         srcRowsOf(s).forEach(row=>{
             const el=$('#'+row.id); if(!el) return;
             const h=srcKeysHtml(row,n);
@@ -287,13 +348,13 @@ window.MXLPlugins.mixer = (function () {
     }
     // Nouvelle largeur de rangée : combien de touches tiennent ; la page garde sa première entrée visible.
     function busResize(width,keyW,gap){
-        const n=busN(state), cap=busFit(width,keyW,gap);
+        const n=busTotal(state), cap=busFit(width,keyW,gap);
         if(cap===busCap) return false;
         const first=busLayout(n,busCap,busPage).start;
         busCap=cap;
         const L=busLayout(n,cap,0);
         busPage=L.shift?Math.floor(first/L.per):0;
-        busRowsRender();
+        busRowsRender(); meBanksRender();
         return true;
     }
     function busMeasure(){
@@ -311,9 +372,138 @@ window.MXLPlugins.mixer = (function () {
     }
     // SHIFT : page suivante, en boucle (verrouillé : la page reste jusqu'au prochain appui).
     function busShift(){
-        const L=busLayout(busN(state),busCap,busPage); if(!L.shift) return;
+        const L=busLayout(busTotal(state),busCap,busPage); if(!L.shift) return;
         busPage=(L.page+1)%L.pages;
         busRowsRender();
+    }
+    // ─── PLUSIEURS M/E (0.23.76) ─────────────────────────────────────────────────────────────────
+    // Vue de la M/E `k` : le /state brut, avec à la place des champs de la M/E 1 ceux de la M/E k
+    // (bus, transition, T-barre, préréglage, keyers, transition suivante, durée de l'AUTO). Entrées,
+    // DSK, sorties, délais restent ceux du mélangeur. 1 M/E, ou M/E 1 : le /state tel quel.
+    const ME_FIELDS=['pgm','pvw','transition','transition_targets','manual_mix','preset','keyers','n_keyers','next_targets','default_dissolve_ms'];
+    function meView(s,k){
+        if(!s||!(s.n_mes>1)||!Array.isArray(s.mes)) return s;
+        k=Math.max(1,Math.min(s.n_mes,k|0||1));
+        const d=s.mes[k-1]; if(k===1||!d) return s;
+        const v=Object.assign({},s); ME_FIELDS.forEach(f=>{ if(f in d) v[f]=d[f]; });
+        return v;
+    }
+    // Chemins visés par M/E (le moteur lit `me` sur toutes les routes sauf DSK, sorties, délais, LIÉ) :
+    // `me` n'est ajouté que hors de la M/E 1 — à 1 M/E les requêtes restent celles d'avant, à l'octet.
+    function meScoped(path){ return !/^(dsk\/|outputs|delays|me\/|latency|log_level|overlay|library\/)/.test(String(path||'')); }
+    function meBody(path,body){ return (nMes>1&&meCur!==1&&meScoped(path))?Object.assign({},body||{},{me:meCur}):body; }
+    function meScope(){ return 'mx-me:'+(SCOPE||('vmid'+VMID)); }
+    // Disposition : empilée jusqu'à 2 M/E, onglets au-delà (décision de Cyril du 28/11).
+    function meStacked(){ return nMes===2; }
+    function meAirOf(k){ const r=meRaw&&meRaw.me&&meRaw.me[String(k)]; return !!(r&&r.on_air); }
+    function meTabsHtml(){
+        const i=meCur-1, tabs=[];
+        for(let k=1;k<=nMes;k++){
+            const air=meAirOf(k), d=meDoc(k)||{};
+            const tip=T('plugin.mixer.me_tab_tip','M/E {k} · PGM {pgm} · PVW {pvw}').replace('{k}',k).replace('{pgm}',srcName(d.pgm)).replace('{pvw}',srcName(d.pvw));
+            tabs.push(`<button type="button" class="ctl-segtab${k===meCur?' on':''}${air?' on2':''}" role="tab" data-me-tab="${k}" aria-selected="${k===meCur}"
+                title="${esc(tip)}" onclick="__mx.meFocus(${k})">M/E ${k} <span class="ctl-flag ctl-flag--2">${esc(T('plugin.mixer.me_on_air','ON'))}</span></button>`);
+        }
+        return `<div class="ctl-segtabs mx-me-tabs" role="tablist" style="--n:${nMes};--i:${i}" aria-label="${esc(T('plugin.mixer.me_tabs','Bancs M/E'))}"><span class="ctl-segtabs-ind" aria-hidden="true"></span>${tabs.join('')}</div>`;
+    }
+    // Étiquette d'état d'antenne d'une M/E : « ON AIR » (visible sur une sortie tally), avec la M/E
+    // qui la porte quand elle passe par une ré-entrée (« via M/E 1 »).
+    function meAirHtml(k){
+        const d=meDoc(k)||{}, via=(d.on_air_via||[]).filter(x=>x!==k);
+        const lab=via.length?T('plugin.mixer.me_on_air_via','ON AIR via M/E {k}').replace('{k}',via.join(', ')):T('plugin.mixer.me_on_air_full','ON AIR');
+        return `<span class="mx-air-state mx-me-air${meAirOf(k)?' on2':''}" data-me-air="${k}"><span class="ctl-flag ctl-flag--2">${esc(lab)}</span></span>`;
+    }
+    function meHeadHtml(k,focus){
+        const d=meDoc(k)||{};
+        const st=T('plugin.mixer.me_state','PGM {pgm} · PVW {pvw}').replace('{pgm}',srcName(d.pgm)).replace('{pvw}',srcName(d.pvw))
+            +(d.transition?T('plugin.mixer.transition_running',' · transition en cours'):'');
+        return `<div class="mx-me-head"><span class="ctl-bus-lab ctl-bus-lab--tag mx-me-tag">M/E ${k}</span>${meAirHtml(k)}<span class="meta mx-me-st" data-me-st="${k}">${esc(st)}</span>
+            ${focus?'':`<button type="button" class="ctl-push ctl-push--small" onclick="__mx.meFocus(${k})">${esc(T('plugin.mixer.me_edit','Régler cette M/E'))}</button>`}</div>`;
+    }
+    // Rangées PGM/PVW d'un banc compact : mêmes touches, même pagination (busCap), SA page à lui.
+    function meBankRows(k){
+        const d=meDoc(k)||{}, s=meRaw||{}, inputs=s.inputs||[], unw=T('plugin.mixer.unwired','non câblé'), BL={pgm:'BGD A',pvw:'BGD B'};
+        const items=srcItems(s,k), loops=meLoopSet(k), n=items.length;
+        return ['pgm','pvw'].map(bus=>{
+            const sel=d[bus];
+            const row={id:`mx-me${k}-bus-${bus}`, bus, sel, selIdx:srcIdx(items,sel), labelId:`mx-me${k}-${bus}-label`, shift:`__mx.meShift(${k})`,
+                key:i=>{ const it=items[i], act=`__mx.meBus(${k},'${bus}',${jsv(it.v)})`;
+                    if(it.me) return meKeyHtml(bus,it,sel===it.v,loops.has(it.me),act,` data-me="${k}"`);
+                    return busKeyHtml(bus,i,sel===i,!!inputs[i],inputs[i]||unw,
+                        T('plugin.mixer.bus_input_aria','{bus} entrée #{i}').replace('{bus}','M/E '+k+' '+BL[bus]).replace('{i}', i),act,` data-me="${k}"`); }};
+            return `<div class="mx-bus-row"><span class="ctl-bus-lab ctl-bus-lab--tag" data-bus="${bus}" id="${row.labelId}">${esc(BL[bus])}</span>
+                <div class="mx-bus-btns" id="${row.id}">${srcKeysHtml(row,n,mePages[k]||0)}</div></div>`;
+        }).join('');
+    }
+    // Transition suivante, keyers à l'antenne, LIÉ, AUTO et CUT d'un banc compact.
+    function meBankTake(k){
+        const d=meDoc(k)||{}, ks=d.keyers||[], nt=d.next_targets||{}, nk=Array.isArray(nt.keyers)?nt.keyers:[];
+        const tg=[{key:'bgd', label:'BKGD', on:nt.bgd!==false}].concat(ks.map((_,i)=>({key:'k'+i, label:'KEY '+(i+1), on:!!nk[i]})));
+        const next=tg.map(t=>`<button type="button" class="ctl-bus ctl-bus--panel" data-bus="dsk" data-me-target="${t.key}" aria-pressed="${t.on?'true':'false'}"
+                aria-label="${esc(T('plugin.mixer.next_aria','Transition suivante : {l}').replace('{l}','M/E '+k+' '+t.label))}" onclick="__mx.meTarget(${k},'${t.key}')"><span class="ctl-bus-cap">${esc(t.label)}</span></button>`).join('');
+        const air=ks.map((x,i)=>`<button type="button" class="ctl-bus ctl-bus--panel" data-bus="dsk" data-me-kair="${i}" aria-pressed="${x&&x.active?'true':'false'}"
+                aria-label="${esc('M/E '+k+' '+kName(i)+' ON AIR')}" onclick="__mx.meKeyerAir(${k},${i})"><span class="ctl-bus-cap">${esc(kName(i))}<small>ON AIR</small></span></button>`).join('');
+        return `<div class="mx-me-take" role="group" aria-label="${esc(T('plugin.mixer.transition_aria','Transition'))}">
+            <div class="mx-next" role="group" aria-label="${esc(T('plugin.mixer.next_transition_state','Transition suivante · état'))}">${next}</div>
+            <div class="mx-keys-grid" role="group" aria-label="${esc(T('plugin.mixer.keyers_indep','Keyers indépendants'))}">${air}</div>
+            <div class="mx-take-row mx-exec">${meLinkedHtml(k)}
+                <button type="button" class="ctl-bus ctl-bus--panel ctl-bus--action ctl-bus--big btn-dissolve" data-bus="dis" onclick="__mx.meTake(${k})" aria-label="${esc('M/E '+k+' AUTO')}"><span class="ctl-bus-cap">AUTO</span></button>
+                <button type="button" class="ctl-bus ctl-bus--panel ctl-bus--action ctl-bus--big btn-cut" data-bus="pgm" onclick="__mx.meTake(${k},0)" aria-label="${esc('M/E '+k+' CUT')}"><span class="ctl-bus-cap">CUT</span></button>
+            </div></div>`;
+    }
+    // LIÉ : touche bascule (comme TIE d'un DSK) — CUT ou AUTO d'une M/E liée part avec toutes les liées.
+    function meLinkedHtml(k){
+        const d=meDoc(k)||{};
+        return `<button type="button" class="ctl-bus ctl-bus--panel ctl-bus--big" data-bus="pvw" data-me-linked="${k}" aria-pressed="${d.linked?'true':'false'}" onclick="__mx.meLinked(${k})"
+            aria-label="${esc(T('plugin.mixer.me_linked_aria','M/E {k} liée : CUT et AUTO partent avec les autres M/E liées').replace('{k}',k))}"
+            title="${esc(T('plugin.mixer.me_linked_tip','Lié : CUT et AUTO partent sur la même image que les autres M/E liées, chacune avec sa durée'))}"><span class="ctl-bus-cap">${esc(T('plugin.mixer.me_linked','LIÉ'))}</span></button>`;
+    }
+    function meBankHtml(k){
+        return `<section class="mx-mebank" data-me-bank="${k}" aria-label="M/E ${k}">${meHeadHtml(k,false)}
+            <div class="mx-me">${meBankRows(k)}</div>${meBankTake(k)}</section>`;
+    }
+    // Bancs compacts redessinés seulement s'ils ont changé (un rendu sous le doigt perdrait l'appui).
+    function meBanksRender(){
+        if(!EL||nMes<2) return;
+        if(meStacked()) for(let k=1;k<=nMes;k++){ if(k===meCur) continue; const el=$(`#mx-mebank-${k}`); if(!el) continue;
+            const h=meBankHtml(k); if(el._mxBank!==h){ el.innerHTML=h; el._mxBank=h; } }
+        const tb=$('#mx-me-tabs-slot'); if(tb){ const h=meTabsHtml(); if(tb._mxTabs!==h){ tb.innerHTML=h; tb._mxTabs=h; } }
+        const hd=$('#mx-me-curhead'); if(hd){ const h=meHeadHtml(meCur,true); if(hd._mxHead!==h){ hd.innerHTML=h; hd._mxHead=h; } }
+        const lk=$(`#mx-view-ops [data-me-linked="${meCur}"]`); if(lk){ const d=meDoc(meCur)||{}; lk.setAttribute('aria-pressed',d.linked?'true':'false'); }
+    }
+    async function mePost(path,body){
+        if(VMID==null) return false;
+        try{
+            const r=await fetch(`/api/containers/${VMID}/plugin/${path}`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body||{})});
+            if(!r.ok){ let j={}; try { j=await r.json(); } catch (_) {} throw new Error(engineErr(j,r.status)); }
+            clearError(); return true;
+        }catch(e){ showError(e.message); return false; }
+        finally{ fetchState({fullRebuild:false}); }
+    }
+    function meBus(k,bus,v){ return mePost(bus,{input:v, me:k}); }
+    function meShift(k){
+        const L=busLayout(busTotal(meRaw||state,k),busCap,mePages[k]||0); if(!L.shift) return;
+        mePages[k]=(L.page+1)%L.pages; meBanksRender();
+    }
+    function meTarget(k,key){
+        const d=meDoc(k)||{}, nt=d.next_targets||{}, ks=(Array.isArray(nt.keyers)?nt.keyers:[]).map(Boolean);
+        while(ks.length<(d.keyers||[]).length) ks.push(false);
+        let bgd=nt.bgd!==false;
+        if(key==='bgd') bgd=!bgd; else { const i=parseInt(key.slice(1),10); ks[i]=!ks[i]; }
+        if(!bgd&&!ks.some(Boolean)) bgd=true;
+        return mePost('targets',{bgd, keyer:!!ks[0], keyers:ks, me:k});
+    }
+    function meKeyerAir(k,i){ const d=meDoc(k)||{}, x=(d.keyers||[])[i]; if(!x) return; return mePost('keyer/active',{keyer:i+1, active:!x.active, me:k}); }
+    // AUTO d'un banc compact : SA durée (celle de la M/E) ; CUT : 0.
+    function meTake(k,dur){ return mePost('take',dur===0?{duration_ms:0, me:k}:{me:k}); }
+    function meLinked(k){ const d=meDoc(k)||{}; return mePost('me/linked',{me:k, linked:!d.linked}); }
+    // Choisir la M/E du pupitre complet : préférence du POSTE, page de SHIFT gardée par M/E.
+    function meFocus(k){
+        k=Math.max(1,Math.min(nMes,k|0||1)); if(k===meCur&&state) return;
+        mePages[meCur]=busPage; meCur=k; busPage=mePages[k]||0;
+        try { localStorage.setItem(meScope(), String(k)); } catch (_) {}
+        rowPrefs=rowPrefsLoad(); sideKeyer=0;
+        if(meRaw){ state=meView(meRaw,meCur); renderEditor(state); }
     }
     function renderEditor(s){
         keyers=keyersFromState(s); keyer=keyers[0]||defaultKeyer();
@@ -330,8 +520,13 @@ window.MXLPlugins.mixer = (function () {
         lastTypes=layers.map(k=>k.type+'|'+(k.url||'')).join(',');
         lastPresets=JSON.stringify(s.keyer_presets||null);
         if(s.next_targets) targets=targetsFromState(s.next_targets);
-        const n=busN(s), pgm=s.pgm, pvw=s.pvw;
+        const n=busN(s), pgm=s.pgm, pvw=s.pvw, nT=busTotal(s);
         const srcRows=srcRowsOf(s);
+        // Plusieurs M/E (0.23.76) : bancs compacts au-dessus (M/E de numéro supérieur) et au-dessous,
+        // dans l'ordre du signal ; au-delà de 2 M/E, les onglets seuls.
+        const multi=nMes>1, bank=k=>`<div class="mx-mebank-slot" id="mx-mebank-${k}"></div>`;
+        let above='', below='';
+        if(multi&&meStacked()) for(let k=nMes;k>=1;k--){ if(k===meCur) continue; if(k>meCur) above+=bank(k); else below+=bank(k); }
         const transStatus=s.transition?T('plugin.mixer.transition_running',' · transition en cours'):'';
         // Un pupitre ATEM n'a qu'un nombre FIXE de boutons de bus selon son modèle (8 sur la
         // plupart). Au-delà, ces entrées ne sont atteignables que depuis cette page : on le DIT.
@@ -351,19 +546,20 @@ window.MXLPlugins.mixer = (function () {
             <div id="mx-view-ops" class="mx-ops${sideOpen?' side-open':''}"${view==='ops'?'':' hidden'}>
             <div class="mx-desk">${cfgWarn}
             <div class="mx-desk-head">
-                <div id="mx-state-bar" class="mx-state-bar">BGD A = #${pgm+1} · BGD B = #${pvw+1}${transStatus}</div>
+                <div id="mx-state-bar" class="mx-state-bar">BGD A = ${srcName(pgm)} · BGD B = ${srcName(pvw)}${transStatus}</div>
                 <button type="button" class="ctl-push ctl-push--small mx-side-toggle" id="mx-side-toggle" aria-controls="mx-side" aria-expanded="${sideOpen?'true':'false'}"
                     onclick="__mx.sideToggle()">${esc(T('plugin.mixer.side_open','Réglages'))}</button>
             </div>
             <div id="mx-atem-chip" class="meta" style="margin:4px 0"></div>
-            ${overflowNote}
-            <div class="mx-transition-zone">${keyerRowsHtml(srcRows.slice(2),n)}${tbarHtml()}
+            ${overflowNote}${multi&&!meStacked()?`<div id="mx-me-tabs-slot" class="mx-me-tabs-slot">${meTabsHtml()}</div>`:''}${above}${
+                multi?`<div id="mx-me-curhead" class="mx-me-curhead">${meHeadHtml(meCur,true)}</div>`:''}
+            <div class="mx-transition-zone">${keyerRowsHtml(srcRows.slice(2),nT)}${tbarHtml()}
                 <div class="mx-me">
-                ${busRowHtml(srcRows[0],n)}
-                ${busRowHtml(srcRows[1],n)}
+                ${busRowHtml(srcRows[0],nT)}
+                ${busRowHtml(srcRows[1],nT)}
                 ${takeBlockHtml(s)}
                 </div>
-            </div>
+            </div>${below}${multi&&meCur!==1&&dskEngine&&dsks.length?`<div class="mx-take mx-dsk-global">${dskRowHtml()}</div>`:''}
             </div>
             <div class="mx-side-scrim" onclick="__mx.sideClose()" aria-hidden="true"></div>
             <aside class="mx-side" id="mx-side" aria-label="${esc(T('plugin.mixer.side_title','Réglages'))}"${sideOpen?'':' hidden'}>
@@ -388,6 +584,7 @@ window.MXLPlugins.mixer = (function () {
         }
         dskPreviewStart();
         refreshAtemChip();
+        meBanksRender();
     }
 
     // ─── Réglages du volet (0.23.44) : rotatifs du CATALOGUE (BobiControls), montés après le rendu ─
@@ -873,7 +1070,7 @@ window.MXLPlugins.mixer = (function () {
     async function compPost(path,body){
         if(VMID==null) return null;
         try{
-            const r=await fetch(`/api/containers/${VMID}/plugin/wipe/composite/${path}`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+            const r=await fetch(`/api/containers/${VMID}/plugin/wipe/composite/${path}`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(meBody('wipe/composite/'+path,body))});
             let j={}; try{ j=await r.json(); }catch(_){}
             if(!r.ok) throw new Error((j&&j.error)||('HTTP '+r.status));
             clearError(); return j||{};
@@ -1021,7 +1218,7 @@ window.MXLPlugins.mixer = (function () {
     let xpInputs=[];   // noms des entrées, pour la sous-ligne « type · source » (busRefresh les tient à jour)
     function xpSub(k){
         if(k.type==='web') return kTypeLabel(k.type)+(k.url?' · '+k.url:'');
-        const t=kTypeLabel(k.type).replace(/\s*\(.*\)$/,''), src=k.input!=null?`#${k.input+1} ${xpInputs[k.input]||T('plugin.mixer.unwired','non câblé')}`:'';
+        const t=kTypeLabel(k.type).replace(/\s*\(.*\)$/,''), src=k.input!=null?(meOf(k.input)?srcName(k.input):`#${k.input+1} ${xpInputs[k.input]||T('plugin.mixer.unwired','non câblé')}`):'';
         return src?`${t} · ${src}`:t;
     }
     function sideOutputsHtml(s){
@@ -1058,7 +1255,7 @@ window.MXLPlugins.mixer = (function () {
     // d'avant (PGM fixe, CLEAN par le booléen des keyers).
     let outs=null, pvwBase=null, pvwShm=null, outMax=4, outNameMax=24, lastOutputs='', outDraft=null;
     function outputsFromState(s){
-        outs=Array.isArray(s.outputs)?s.outputs.map(o=>({id:o.id, name:o.name, shm:o.shm, tally:!!o.tally, layers:(o.layers||[]).slice()})):null;
+        outs=Array.isArray(s.outputs)?s.outputs.map(o=>({id:o.id, name:o.name, shm:o.shm, tally:!!o.tally, layers:(o.layers||[]).slice(), me:o.me||1})):null;
         pvwBase=(s.pvw_base===undefined)?0:s.pvw_base; pvwShm=s.pvw_shm||null;
         outMax=(s.caps&&s.caps.max_outputs)||4; outNameMax=(s.caps&&s.caps.output_name_max)||24;
         lastOutputs=JSON.stringify([s.outputs||null, s.pvw_base===undefined?0:s.pvw_base]);
@@ -1074,14 +1271,24 @@ window.MXLPlugins.mixer = (function () {
         return `<tr><th scope="row"><span class="mx-xp-k">${esc(kName(i))}</span><span class="mx-xp-sub" data-xp-sub="${i}">${esc(xpSub(k))}</span></th>${
             outs.map(o=>outCellHtml(o,i)).join('')}</tr>`;
     }
+    // Plusieurs M/E (0.23.76) : la matrice montre les sorties de la M/E du pupitre, ses keyers, et les DSK
+    // pour la M/E 1 seulement (le moteur refuse un DSK ailleurs : dsk_me1_only).
+    function outsShown(){ return nMes>1?(outs||[]).filter(o=>(o.me||1)===meCur):(outs||[]); }
     function outputsMatrixHtml(){
+        const all=outs; outs=outsShown();
+        try { return outputsMatrixBody(); } finally { outs=all; }
+    }
+    function outputsMatrixBody(){
+        if(!outs.length) return `<span class="mx-preset-section-label">${esc(T('plugin.mixer.out_title','Sorties des keyers'))}</span>
+            <p class="meta">${esc(T('plugin.mixer.me_no_output','Aucune sortie ne prend la M/E {k} : son programme n\'est publié que si une sortie le prend (forme des sorties, plus bas).').replace('{k}',meCur))}</p>`;
         const th=outs.map(o=>`<th scope="col" title="${esc(o.shm)}">${esc(o.name)}</th>`).join('');
-        const rows=keyers.map((k,i)=>outRowHtml(i,k)).join('')+dsks.map((k,j)=>outRowHtml(keyers.length+j,k)).join('');
+        const rows=keyers.map((k,i)=>outRowHtml(i,k)).join('')+(nMes>1&&meCur!==1?'':dsks.map((k,j)=>outRowHtml(keyers.length+j,k)).join(''));
         const tally=`<tr class="mx-out-tally"><th scope="row"><span class="mx-xp-k">${esc(T('plugin.mixer.out_tally','Tally'))}</span><span class="mx-xp-sub">${esc(T('plugin.mixer.out_tally_sub','compte pour le tally'))}</span></th>${
             outs.map(o=>`<td><button type="button" role="switch" class="ctl-push ctl-push--led ctl-push--small mx-xp" style="--ctl-tone:var(--status-stopped-fg)"
                 data-out-tally="${o.id}" aria-pressed="${o.tally?'true':'false'}" onclick="__mx.outTally(${o.id})"
                 aria-label="${esc(T('plugin.mixer.out_tally_of','{o} compte pour le tally').replace('{o}',o.name))}"><span class="ctl-led"></span></button></td>`).join('')}</tr>`;
-        const pvw=pvwBase==null
+        const pvw=(nMes>1&&meCur!==1)?''
+            :pvwBase==null
             ? `<p class="meta">${esc(T('plugin.mixer.out_pvw_none','Pas de sortie PVW.'))}</p>`
             : `<label class="mx-k-field"><span class="ctl-knob-name">${esc(T('plugin.mixer.out_pvw_base','PVW basé sur'))}</span>
                 <select class="ctl-select" id="mx-out-pvw" onchange="__mx.outPvwBase(this.value)" aria-label="${esc(T('plugin.mixer.out_pvw_base','PVW basé sur'))}">${
@@ -1092,13 +1299,16 @@ window.MXLPlugins.mixer = (function () {
             ${pvw}`;
     }
     // FORME (↻) : brouillon local, appliqué par redéploiement.
-    function outDraftReset(){ outDraft={list:outs.map(o=>({id:o.id, name:o.name, tally:o.tally, layers:o.layers.slice()})), pvw:pvwBase!=null, pvwBase:pvwBase}; }
+    function outDraftReset(){ outDraft={list:outs.map(o=>({id:o.id, name:o.name, tally:o.tally, layers:o.layers.slice(), me:o.me||1})), pvw:pvwBase!=null, pvwBase:pvwBase}; }
+    // M/E d'une sortie (forme, ↻) : la changer vide ses couches (celles de l'autre M/E n'y existent pas).
+    function outMe(n,v){ const o=outDraft&&outDraft.list[n], k=parseInt(v,10); if(!o||o.id===0||!(k>=1&&k<=nMes)||k===o.me) return; o.me=k; o.layers=[]; outputsRender(); }
     function outputsShapeHtml(){
         if(!outDraft) outDraftReset();
         const rows=outDraft.list.map((o,n)=>`<div class="mx-out-row">
                 <input type="text" maxlength="${outNameMax}" value="${esc(o.name)}" data-out-name="${n}" oninput="__mx.outName(${n},this.value)"
                     aria-label="${esc(T('plugin.mixer.out_name','Nom de la sortie'))}">
-                <span class="meta mx-out-id">${o.id==null?esc(T('plugin.mixer.out_new','nouvelle')):esc(T('plugin.mixer.out_slot','slot {n}').replace('{n}',o.id))}</span>
+                <span class="meta mx-out-id">${o.id==null?esc(T('plugin.mixer.out_new','nouvelle')):esc(T('plugin.mixer.out_slot','slot {n}').replace('{n}',o.id))}</span>${nMes>1?(o.id===0?`<span class="meta">M/E 1</span>`:`<select class="ctl-select mx-out-me" onchange="__mx.outMe(${n},this.value)" aria-label="${esc(T('plugin.mixer.out_me','M/E de la sortie'))}">${
+                    Array.from({length:nMes},(_,j)=>`<option value="${j+1}"${(o.me||1)===j+1?' selected':''}>M/E ${j+1}</option>`).join('')}</select>`):''}
                 ${o.id===0?`<span class="meta">${esc(T('plugin.mixer.out_pgm_always','toujours là'))}</span>`
                     :`<button type="button" class="ctl-push ctl-push--small" onclick="__mx.outRemove(${n})">${esc(T('plugin.mixer.out_remove','Retirer'))}</button>`}
             </div>`).join('');
@@ -1147,7 +1357,7 @@ window.MXLPlugins.mixer = (function () {
         // Nom par défaut : le premier « AUX n » libre (un nom en double donnerait le même flux).
         const nm=n=>T('plugin.mixer.out_new_name','AUX {n}').replace('{n}',n), used=outDraft.list.map(o=>o.name.trim());
         let n=1; while(used.includes(nm(n))) n++;
-        outDraft.list.push({id:null, name:nm(n), tally:false, layers:[]});
+        outDraft.list.push({id:null, name:nm(n), tally:false, layers:[], me:nMes>1?meCur:1});
         outputsRender();
     }
     function outRemove(n){ if(outDraft&&outDraft.list[n]&&outDraft.list[n].id!==0){ outDraft.list.splice(n,1); outputsRender(); } }
@@ -1170,7 +1380,7 @@ window.MXLPlugins.mixer = (function () {
     }
     async function outApply(){
         if(VMID==null||!outDraft) return;
-        const list=outDraft.list.map(o=>Object.assign({name:o.name.trim(), tally:o.tally, layers:o.layers}, o.id!=null?{id:o.id}:{}));
+        const list=outDraft.list.map(o=>Object.assign({name:o.name.trim(), tally:o.tally, layers:o.layers}, o.id!=null?{id:o.id}:{}, nMes>1?{me:o.me||1}:{}));
         if(list.some(o=>!o.name)){ showError(T('plugin.mixer.out_name_required','Chaque sortie doit avoir un nom.')); return; }
         let pb=null;
         if(outDraft.pvw) pb=(pvwBase!=null&&list.some(o=>o.id===pvwBase))?pvwBase:0;
@@ -1440,12 +1650,21 @@ window.MXLPlugins.mixer = (function () {
         if(j&&j.code==='web_limit') return T('plugin.mixer.err_web_limit','Couches web : {max} au plus sur ce mélangeur — retirez la page d\'une autre couche d\'abord.')
             .replace('{max}', (j.params&&j.params.max)!=null?j.params.max:'?');
         if(j&&j.code==='no_dsk') return T('plugin.mixer.err_no_dsk','Ce mélangeur n\'a pas de DSK.');
+        // Plusieurs M/E (0.23.75) : boucle refusée (nommée), M/E hors plage, DSK sur une autre M/E.
+        if(j&&j.code==='me_cycle') return T('plugin.mixer.err_me_cycle','Refusé : ce choix fermerait une boucle entre M/E ({cycle}).')
+            .replace('{cycle}', (j.params&&j.params.cycle)||'?');
+        if(j&&j.code==='me_range') return T('plugin.mixer.err_me_range','Ce mélangeur a {max} M/E.').replace('{max}', (j.params&&j.params.max)!=null?j.params.max:'?');
+        if(j&&j.code==='dsk_me1_only') return T('plugin.mixer.err_dsk_me1_only','Les DSK ne vont que sur les sorties de la M/E 1 (cette sortie est sur la M/E {me}).')
+            .replace('{me}', (j.params&&j.params.me)!=null?j.params.me:'?');
         return (j&&j.error)||('HTTP '+status);
     }
     function kTypeLabel(t){ const d=KEYER_TYPES.find(x=>x.v===t); return d?T(d.k,d.fb):t; }
     function inputOpts(s,sel){
         const n=s.n_inputs||(s.inputs?s.inputs.length:0), inputs=s.inputs||[];
-        return Array.from({length:n},(_,i)=>`<option value="${i}"${sel===i?' selected':''}>#${i+1} — ${esc(inputs[i]||T('plugin.mixer.unwired','non câblé'))}</option>`).join('');
+        const loops=nMes>1?meLoopSet(meCur):null;
+        return Array.from({length:n},(_,i)=>`<option value="${i}"${sel===i?' selected':''}>#${i+1} — ${esc(inputs[i]||T('plugin.mixer.unwired','non câblé'))}</option>`).join('')
+            + meOthers(meCur).map(k=>`<option value="me${k}"${sel==='me'+k?' selected':''}>${esc(T('plugin.mixer.me_src_opt','M/E {k} — programme').replace('{k}',k))}${
+                loops.has(k)?' ('+esc(T('plugin.mixer.me_loop_tip','fermerait une boucle entre M/E'))+')':''}</option>`).join('');
     }
     // Durée en ms ↔ « s:ii » (secondes:images) à la cadence du mélangeur. Saisie : « 1:12 », ou un
     // nombre seul = des IMAGES (convention des pupitres). Sans cadence connue : des ms.
@@ -1473,7 +1692,7 @@ window.MXLPlugins.mixer = (function () {
     }
 
     // Rangées de sources par keyer : au choix PAR POSTE (et par mélangeur), masquées par défaut.
-    function rowPrefsKey(){ return 'mx-krows:'+(SCOPE||('vmid'+VMID)); }
+    function rowPrefsKey(){ return 'mx-krows:'+(SCOPE||('vmid'+VMID))+(nMes>1&&meCur!==1?':me'+meCur:''); }
     function rowPrefsLoad(){
         try { const v=JSON.parse(localStorage.getItem(rowPrefsKey())||'{}'); return (v&&typeof v==='object')?v:{}; }
         catch (_) { return {}; }
@@ -1523,7 +1742,7 @@ window.MXLPlugins.mixer = (function () {
                         aria-pressed="${preset.composite?'true':'false'}"${preset.composite?'':' hidden'} onclick="__mx.compOpenFromDesk()"
                         title="${esc(T('plugin.mixer.comp_chip_tip','Le prochain volet est ce volet composé — toucher pour l\'éditer'))}"><span class="ctl-led"></span><span data-chip-name>${esc(T('plugin.mixer.comp_chip','Composé : {name}').replace('{name}',preset.composite||''))}</span></button><span id="mx-dirmodes">${dirModesHtml(preset.wipe.reverse,preset.wipe.alternate,m=>`data-dirmode="${m}" onclick="__mx.dirModeSet('${m}')"`)}</span></div>
                 </div>
-                <div class="mx-take-row mx-exec">
+                <div class="mx-take-row mx-exec">${nMes>1?meLinkedHtml(meCur):''}
                     <label class="ctl-readout ctl-readout--panel mx-dur" title="${esc(frameRate?T('plugin.mixer.duration_si_tip','Durée en secondes:images (« 1:12 »), ou un nombre d\'images'):T('plugin.mixer.duration_ms','Durée (ms)'))}">
                         <input type="text" inputmode="numeric" id="mx-dissolve-ms" value="${esc(frameRate?fmtDur(s.default_dissolve_ms||0):String(s.default_dissolve_ms||0))}"
                             aria-label="${esc(T('plugin.mixer.duration','Durée'))}" onchange="__mx.dissolveMsCommit()"><span class="ctl-unit">${frameRate?'s:im':'ms'}</span></label>
@@ -1554,7 +1773,7 @@ window.MXLPlugins.mixer = (function () {
                 <span class="mx-preset-section-label">${esc(T('plugin.mixer.keyers_indep','Keyers indépendants'))}</span>
                 <div class="mx-keys-grid">${all.map(c=>`<div class="mx-kcol">${c.air}${c.auto}${c.dur}</div>`).join('')}</div>
             </div>`;
-        return `<div class="mx-take" role="group" aria-label="${esc(T('plugin.mixer.transition_aria','Transition'))}">${left}${right}${dskRowHtml()}</div>`;
+        return `<div class="mx-take" role="group" aria-label="${esc(T('plugin.mixer.transition_aria','Transition'))}">${left}${right}${nMes>1&&meCur!==1?'':dskRowHtml()}</div>`;
     }
     // Rangée DSK (0.23.52), distincte des keyers, comme sur un ATEM : par DSK, CUT (ON AIR), AUTO (sur
     // sa durée), TIE (part avec la prochaine transition du fond) et la durée de son AUTO.
@@ -1750,7 +1969,7 @@ window.MXLPlugins.mixer = (function () {
         if(VMID==null) return false;
         const [path,b]=layerRoute(ep,body);
         try{
-            const r=await fetch(`/api/containers/${VMID}/plugin/${path}`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)});
+            const r=await fetch(`/api/containers/${VMID}/plugin/${path}`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(meBody(path,b))});
             if(!r.ok){ let j={}; try { j=await r.json(); } catch (_) {} throw new Error(engineErr(j,r.status)); }
             clearError(); return true;
         }catch(e){ showError(T('plugin.mixer.k_err','Keyer : {msg}').replace('{msg}', e.message)); return false; }
@@ -1759,7 +1978,7 @@ window.MXLPlugins.mixer = (function () {
         if(VMID==null) return null;
         const [path,b]=layerRoute(ep,body);
         try{
-            const r=await fetch(`/api/containers/${VMID}/plugin/${path}`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)});
+            const r=await fetch(`/api/containers/${VMID}/plugin/${path}`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(meBody(path,b))});
             let j={}; try { j=await r.json(); } catch (_) {}
             if(!r.ok) throw new Error(engineErr(j,r.status));
             clearError(); return j||{};
@@ -1788,7 +2007,7 @@ window.MXLPlugins.mixer = (function () {
             k.pattern_border_color=String(v||'').toLowerCase(); await keyerPost('pattern',{keyer:i+1, pattern_border_color:k.pattern_border_color});
             return;
         }
-        const n=parseInt(v,10), body={keyer:i+1}; k[act]=n; body[act]=n;
+        const n=meOf(v)?String(v):parseInt(v,10), body={keyer:i+1}; k[act]=n; body[act]=n;
         busRefresh(state||{});
         await keyerPost('input', body);
     }
@@ -2129,7 +2348,7 @@ window.MXLPlugins.mixer = (function () {
 
     function updateLive(s){
         if(view==='delays') renderDelays(s);
-        const bar=$('#mx-state-bar'); if(bar) bar.textContent=`BGD A = #${s.pgm+1} · BGD B = #${s.pvw+1}${s.transition?T('plugin.mixer.transition_running',' · transition en cours'):''}`;
+        const bar=$('#mx-state-bar'); if(bar) bar.textContent=`BGD A = ${srcName(s.pgm)} · BGD B = ${srcName(s.pvw)}${s.transition?T('plugin.mixer.transition_running',' · transition en cours'):''}`;
         const fresh=keyersFromState(s), freshD=Array.isArray(s.dsks)?s.dsks.map(layerOf):[];
         const freshL=fresh.concat(freshD);
         // n_keyers / n_dsk changé (redéployé) ou type / page d'une couche changé ailleurs (macro, pupitre,
@@ -2276,13 +2495,20 @@ window.MXLPlugins.mixer = (function () {
     function dskRefreshUi(){ const btn=$('#mx-dsk-toggle-btn'); if(btn) btn.setAttribute('aria-pressed',dskEnabled?'true':'false'); }
 
     function applyState(s, fullRebuild){
+        // Plusieurs M/E (0.23.76) : le /state brut est gardé (bancs, onglets, boucles) ; la page vit
+        // sur la vue de la M/E du pupitre. Nombre de M/E changé (redéploiement) : page refaite.
+        meRaw=s;
+        const nm=Math.max(1,(s&&s.n_mes)|0||1);
+        if(nm!==nMes){ nMes=nm; fullRebuild=true; }
+        if(meCur>nMes) meCur=1;
+        s=meView(s,meCur);
         state=s;
         if(fullRebuild||!$('.mx-bus-row')) renderEditor(state);
-        else if(!userIsEditing()){ updateLive(state); presetSync(state); compLibSync(state); }
+        else if(!userIsEditing()){ updateLive(state); presetSync(state); compLibSync(state); meBanksRender(); }
         refreshAtemChip();
         setupDecorate();
         syncDecorate(s);
-        if(wizApi&&wizApi.live){ try{ wizApi.live(s); }catch(_){} }
+        if(wizApi&&wizApi.live){ try{ wizApi.live(meRaw||s); }catch(_){} }     // l'assistant voit toutes les M/E
     }
     // ─── État POUSSÉ (moteur ≥ 0.23.28) ─────────────────────────────────────────────────────
     // Le moteur pousse son /state à chaque changement sur GET /events (text/event-stream, relayé
@@ -2394,7 +2620,7 @@ window.MXLPlugins.mixer = (function () {
         if(!window.MXLMixerWizard||!EL){ showError(T('plugin.mixer.wiz.load_err','Assistant indisponible.')); return; }
         wizRoot=document.createElement('div'); wizRoot.className='mxw-root';
         setupDecorate();
-        wizApi=window.MXLMixerWizard.open(wizRoot,{vmid:VMID, hostname:setupHost||('mixer'+VMID), T, state, params:setupParams||{},
+        wizApi=window.MXLMixerWizard.open(wizRoot,{vmid:VMID, hostname:setupHost||('mixer'+VMID), T, state:meRaw||state, params:setupParams||{},
             first:first===undefined?setupPending:!!first, canSettings:canDo('settings.edit'), onClose:wizClosed});
     }
     function wizClosed(kind, info){
@@ -2456,7 +2682,7 @@ window.MXLPlugins.mixer = (function () {
         lastPgm=s.pgm; lastPvw=s.pvw; lastTransition=cur;
     }
 
-    function sendMix(alpha){ if(VMID==null) return; mixLatestAlpha=alpha; if(mixSendPending) return; mixSendPending=true; requestAnimationFrame(()=>{ const a=mixLatestAlpha; mixSendPending=false; fetch(`/api/containers/${VMID}/plugin/mix`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({alpha:a})}).catch(()=>{}); }); }
+    function sendMix(alpha){ if(VMID==null) return; mixLatestAlpha=alpha; if(mixSendPending) return; mixSendPending=true; requestAnimationFrame(()=>{ const a=mixLatestAlpha; mixSendPending=false; fetch(`/api/containers/${VMID}/plugin/mix`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(meBody('mix',{alpha:a}))}).catch(()=>{}); }); }
 
     // ─── Preset / targets ─────────────────────────────────
     // Motif et sens (bloc transition) et douceur (panneau) n'ont de sens qu'en Wipe : sinon masqués.
@@ -2493,7 +2719,7 @@ window.MXLPlugins.mixer = (function () {
         // Volet composé (0.23.47) : renvoyé tel quel — la forme envoyée dans `wipe` l'effacerait sinon.
         const payload={mode:preset.mode||'dissolve', wipe, composite:preset.composite||null};
         if(VMID==null) return;
-        try{const r=await fetch(`/api/containers/${VMID}/plugin/preset`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)}); if(!r.ok) throw new Error('HTTP '+r.status); clearError();}
+        try{const r=await fetch(`/api/containers/${VMID}/plugin/preset`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(meBody('preset',payload))}); if(!r.ok) throw new Error('HTTP '+r.status); clearError();}
         catch(e){showError("Preset : "+e.message);}
     }
     function targetToggle(key){
@@ -2503,7 +2729,7 @@ window.MXLPlugins.mixer = (function () {
         targetsApplyToUi(); if(VMID==null) return;
         // `keyer` (keyer 1) en plus de `keyers` : un moteur d'avant 0.23.14 ne lit que lui.
         fetch(`/api/containers/${VMID}/plugin/targets`,{method:'POST',headers:{'Content-Type':'application/json'},
-            body:JSON.stringify({bgd:targets.bgd, keyer:!!targets.keyers[0], keyers:targets.keyers})}).catch(()=>{});
+            body:JSON.stringify(meBody('targets',{bgd:targets.bgd, keyer:!!targets.keyers[0], keyers:targets.keyers}))}).catch(()=>{});
     }
     function modeIconClick(mode){ preset.mode=mode; $all('[data-mode]').forEach(b=>{const a=b.dataset.mode===mode; b.classList.toggle('active',a); b.setAttribute('aria-checked',a?'true':'false');}); wipeVisibility(mode); presetChange(); }
     function wipeIconClick(dir){
@@ -2901,17 +3127,20 @@ window.MXLPlugins.mixer = (function () {
 
     // ─── Actions ──────────────────────────────────────────
     async function mxCall(path,body,{fullRebuild=true}={}){
-        try{ const r=await fetch(`/api/containers/${VMID}/plugin/${path}`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body||{})}); if(!r.ok) throw new Error('HTTP '+r.status); clearError(); }
+        try{ const r=await fetch(`/api/containers/${VMID}/plugin/${path}`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(meBody(path,body||{}))});
+             if(!r.ok){ let j=null; try { j=await r.json(); } catch (_) {} throw new Error(j&&j.code?engineErr(j,r.status):'HTTP '+r.status); } clearError(); }
         catch(e){ showError(`${path} : ${e.message}`); }
         await fetchState({fullRebuild});
     }
     // Persistance des réglages d'exploitation (dissolve_ms/overlay_*) : route orchestrateur
     // /control/config (≠ /plugin/*) — persiste en DB + hot-push, survit au redeploy.
     async function configCall(body){ if(VMID==null) return; try{const r=await fetch(`/api/containers/${VMID}/control/config`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}); if(!r.ok) throw new Error('HTTP '+r.status); clearError();}catch(e){showError("Config : "+e.message);} }
-    function dissolveMsCommit(){ const el=$('#mx-dissolve-ms'); const v=parseDur(el&&el.value); if(el&&frameRate) el.value=fmtDur(v); configCall({dissolve_ms:v}); }
+    // Durée de l'AUTO : M/E 1 = réglage persisté par l'orchestrateur ; M/E k = le moteur (/config {me}),
+    // persistée avec son document (delays.mes) — 0.23.76.
+    function dissolveMsCommit(){ const el=$('#mx-dissolve-ms'); const v=parseDur(el&&el.value); if(el&&frameRate) el.value=fmtDur(v); if(nMes>1&&meCur!==1) mxCall('config',{dissolve_ms:v},{fullRebuild:false}); else configCall({dissolve_ms:v}); }
     function clickPgm(i){ mxCall('pgm',{input:i},{fullRebuild:false}); }
     function clickPvw(i){ mxCall('pvw',{input:i},{fullRebuild:false}); }
-    async function keyerCut(){ keyer.active=!keyer.active; keyerRefreshActiveUi(); keyerStripRefresh(); if(VMID==null) return; try{const r=await fetch(`/api/containers/${VMID}/plugin/keyer/active`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({active:keyer.active})}); if(!r.ok) throw new Error('HTTP '+r.status); clearError();}catch(e){showError("Toggle keyer : "+e.message);} }
+    async function keyerCut(){ keyer.active=!keyer.active; keyerRefreshActiveUi(); keyerStripRefresh(); if(VMID==null) return; try{const r=await fetch(`/api/containers/${VMID}/plugin/keyer/active`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(meBody('keyer/active',{active:keyer.active}))}); if(!r.ok) throw new Error('HTTP '+r.status); clearError();}catch(e){showError("Toggle keyer : "+e.message);} }
     function dskToggle(){ dskEnabled=!dskEnabled; dskRefreshUi(); configCall({overlay_enabled:dskEnabled}); }
     function take(forceDurationMs){ let dur; if(forceDurationMs===0){dur=0;}else{const el=$('#mx-dissolve-ms'); dur=parseDur(el&&el.value);} if(dur>0&&!(tbarCtl&&tbarCtl.isDragging())) tbarRunDissolve(dur); mxCall('take',{duration_ms:dur},{fullRebuild:false}); }
     function applyOverlayUrl(){ const el=$('#mx-overlay-url'); const url=(el.value||'').trim(); configCall({overlay_url:url||null}); }
@@ -2931,6 +3160,8 @@ window.MXLPlugins.mixer = (function () {
         // (elle survit au recreate), sinon le vmid.
         const inst=(ctx&&ctx.instance)||{};
         SCOPE=inst.instance_uuid||inst.hostname||null;
+        nMes=1; meRaw=null; mePages={}; meCur=1;
+        try { meCur=Math.max(1,parseInt(localStorage.getItem(meScope())||'1',10)||1); } catch (_) {}
         rowPrefs=rowPrefsLoad();
         // Fragment statique (control.html) : traduit AVANT le premier rendu, sinon un éclair de
         // français apparaît sur une interface anglaise à chaque ouverture du panneau.
@@ -2971,6 +3202,9 @@ window.MXLPlugins.mixer = (function () {
         keyerKnobs:()=>keyerKnobs.slice(),
         // Rangées de sources paginées (0.23.66) : SHIFT d'écran, et le calcul (gardes).
         busShift, busFit, busLayout, busResize, busState:()=>({cap:busCap, page:busPage}),
+        // Plusieurs M/E (0.23.76) : pupitre sur une M/E, bancs compacts, LIÉ — et le calcul (gardes).
+        meFocus, meBus, meShift, meTarget, meKeyerAir, meTake, meLinked, meView, meLoopSet,
+        meState:()=>({n:nMes, cur:meCur, pages:Object.assign({},mePages)}),
         // Surface DVE (0.23.61) : gestes au pointeur, conversions d'unités, surface (gardes, pupitres).
         dveDown,dveMove,dveUp,dveRect,dveParams,dveSurface:()=>dveSurf(),dveLayers:()=>layers,dveTool:(nom,arg)=>dveTool(nom,arg),
         clickPgm,clickPvw,keyerCut,dskToggle,take,applyOverlayUrl,dissolveMsCommit,
@@ -2978,7 +3212,7 @@ window.MXLPlugins.mixer = (function () {
         dskAct:(j,act)=>dskButton(j,act),
         tallySet,tallyMap,setView,sideToggle,sideClose,sideSecSet,sideEditKeyer,keyerRowPick,
         // Sorties programme (0.23.53) : couche × sortie, tally, base du PVW (à chaud) ; forme (↻).
-        outLayer,outTally,outPvwBase,outName,outAdd,outRemove,outPvwToggle,outCancel,outApply,
+        outLayer,outTally,outPvwBase,outName,outAdd,outRemove,outPvwToggle,outCancel,outApply,outMe,
         // Changement d'un champ de keyer (type, input, key_input, ccolor) : même chemin que les champs.
         keyerField:(i,act,v)=>keyerSelect(i,act,v),
         // Geste de keyer par son nom (onair, auto, clean, edit, rowfill, rowkey, copy, paste, psave,
