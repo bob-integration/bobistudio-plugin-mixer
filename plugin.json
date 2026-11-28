@@ -13,9 +13,9 @@
     "mode": "mixer",
     "desc_i18n": "settings.js.skh_desc_mixer"
   },
-  "version": "0.23.74",
+  "version": "0.23.75",
   "requires": {"core_min": "0.9.14"},
-  "description": "Mélangeur N→PGM/CLEAN/PVW : N entrées (1-20), bus PGM (+ 1 à 4 keyers amont et 0 à 2 DSK aval, chacun dve/linear/luma/chroma/motif/page web), CLEAN, PVW, transitions (cut/dissolve/wipe). Piloté à chaud (page Traitements + pupitre ATEM). Mode tranche MXL opt-in (slice_mode).",
+  "description": "Mélangeur N→PGM/CLEAN/PVW : N entrées (1-20), bus PGM (+ 1 à 4 keyers amont et 0 à 2 DSK aval, chacun dve/linear/luma/chroma/motif/page web), CLEAN, PVW, transitions (cut/dissolve/wipe). Piloté à chaud (page Traitements + pupitre ATEM). 1 à 4 M/E dans un même conteneur (`mes`), ré-entrée d'une M/E dans une autre, prise liée. Mode tranche MXL opt-in (slice_mode).",
   "nav": {
     "section": "composition",
     "label": "Composition",
@@ -454,7 +454,8 @@
       "/keyer/3/preview.png",
       "/keyer/4/preview.png",
       "/library/capture",
-      "/library/recall"
+      "/library/recall",
+      "/me/linked"
     ],
     "read_endpoints": [
       "/state",
@@ -533,7 +534,9 @@
         "/take",
         "/mix",
         "/outputs",
-        "/library/recall"
+        "/library/recall",
+        "/me/linked",
+        "/config"
       ]
     },
     "recall": {
@@ -1398,7 +1401,16 @@
       "id": "take",
       "label": "AUTO (fondu)",
       "endpoint": "/take",
-      "params": [],
+      "params": [
+        {
+          "key": "me",
+          "label": "M/E (1 par défaut)",
+          "type": "number",
+          "default": 1,
+          "min": 1,
+          "max": 4
+        }
+      ],
       "help": "Transition à la durée de fondu du mélangeur (réglage dissolve_ms). L'ancien libellé « Take (cut) » mentait : sans durée, /take a toujours fondu."
     },
     {
@@ -1408,7 +1420,38 @@
       "body": {
         "duration_ms": 0
       },
-      "params": []
+      "params": [
+        {
+          "key": "me",
+          "label": "M/E (1 par défaut)",
+          "type": "number",
+          "default": 1,
+          "min": 1,
+          "max": 4
+        }
+      ]
+    },
+    {
+      "id": "me_linked",
+      "label": "M/E : LIÉ (prise groupée)",
+      "endpoint": "/me/linked",
+      "help": "Une M/E liée part avec toutes les M/E liées au CUT et à l'AUTO, sur la même image ; chaque AUTO garde sa durée.",
+      "params": [
+        {
+          "key": "me",
+          "label": "M/E (1 par défaut)",
+          "type": "number",
+          "default": 1,
+          "min": 1,
+          "max": 4
+        },
+        {
+          "key": "linked",
+          "label": "Lié",
+          "type": "bool",
+          "default": true
+        }
+      ]
     },
     {
       "id": "pgm",
@@ -1421,6 +1464,14 @@
           "type": "number",
           "default": 0,
           "options_from": "inputs"
+        },
+        {
+          "key": "me",
+          "label": "M/E (1 par défaut)",
+          "type": "number",
+          "default": 1,
+          "min": 1,
+          "max": 4
         }
       ]
     },
@@ -1435,6 +1486,14 @@
           "type": "number",
           "default": 0,
           "options_from": "inputs"
+        },
+        {
+          "key": "me",
+          "label": "M/E (1 par défaut)",
+          "type": "number",
+          "default": 1,
+          "min": 1,
+          "max": 4
         }
       ]
     },
@@ -1480,6 +1539,14 @@
           "label": "À l'antenne",
           "type": "bool",
           "default": true
+        },
+        {
+          "key": "me",
+          "label": "M/E (1 par défaut)",
+          "type": "number",
+          "default": 1,
+          "min": 1,
+          "max": 4
         }
       ]
     },
@@ -1512,6 +1579,14 @@
               "label": "4"
             }
           ]
+        },
+        {
+          "key": "me",
+          "label": "M/E (1 par défaut)",
+          "type": "number",
+          "default": 1,
+          "min": 1,
+          "max": 4
         }
       ]
     },
@@ -1575,6 +1650,14 @@
               "label": "Page web (HTML : couleur + transparence)"
             }
           ]
+        },
+        {
+          "key": "me",
+          "label": "M/E (1 par défaut)",
+          "type": "number",
+          "default": 1,
+          "min": 1,
+          "max": 4
         }
       ]
     },
@@ -1623,6 +1706,14 @@
               "label": "Bleu"
             }
           ]
+        },
+        {
+          "key": "me",
+          "label": "M/E (1 par défaut)",
+          "type": "number",
+          "default": 1,
+          "min": 1,
+          "max": 4
         }
       ]
     },
@@ -1691,6 +1782,14 @@
               "label": "Horloge"
             }
           ]
+        },
+        {
+          "key": "me",
+          "label": "M/E (1 par défaut)",
+          "type": "number",
+          "default": 1,
+          "min": 1,
+          "max": 4
         }
       ]
     },
@@ -1729,6 +1828,14 @@
           "type": "number",
           "default": 0,
           "options_from": "inputs"
+        },
+        {
+          "key": "me",
+          "label": "M/E (1 par défaut)",
+          "type": "number",
+          "default": 1,
+          "min": 1,
+          "max": 4
         }
       ]
     },
@@ -1767,6 +1874,14 @@
           "type": "number",
           "default": 1,
           "options_from": "inputs"
+        },
+        {
+          "key": "me",
+          "label": "M/E (1 par défaut)",
+          "type": "number",
+          "default": 1,
+          "min": 1,
+          "max": 4
         }
       ]
     },
@@ -1919,6 +2034,14 @@
           "default": "",
           "options_endpoint": "/keyer/presets",
           "options_path": "names"
+        },
+        {
+          "key": "me",
+          "label": "M/E (1 par défaut)",
+          "type": "number",
+          "default": 1,
+          "min": 1,
+          "max": 4
         }
       ]
     },
@@ -1957,6 +2080,14 @@
           "label": "Nom",
           "type": "text",
           "default": ""
+        },
+        {
+          "key": "me",
+          "label": "M/E (1 par défaut)",
+          "type": "number",
+          "default": 1,
+          "min": 1,
+          "max": 4
         }
       ]
     },
@@ -1973,6 +2104,14 @@
           "default": "",
           "options_endpoint": "/wipe/composites",
           "options_path": "names"
+        },
+        {
+          "key": "me",
+          "label": "M/E (1 par défaut)",
+          "type": "number",
+          "default": 1,
+          "min": 1,
+          "max": 4
         }
       ]
     },
@@ -1981,7 +2120,16 @@
       "label": "Volet composé : revenir au volet simple",
       "endpoint": "/preset",
       "help": "La prochaine transition reprend le volet simple du préréglage.",
-      "params": [],
+      "params": [
+        {
+          "key": "me",
+          "label": "M/E (1 par défaut)",
+          "type": "number",
+          "default": 1,
+          "min": 1,
+          "max": 4
+        }
+      ],
       "body": {
         "composite": null
       }
@@ -2044,6 +2192,14 @@
           "default": "",
           "options_endpoint": "/wipe/composites",
           "options_path": "names"
+        },
+        {
+          "key": "me",
+          "label": "M/E (1 par défaut)",
+          "type": "number",
+          "default": 1,
+          "min": 1,
+          "max": 4
         }
       ]
     },
@@ -2082,6 +2238,14 @@
           "label": "Ciblé",
           "type": "bool",
           "default": true
+        },
+        {
+          "key": "me",
+          "label": "M/E (1 par défaut)",
+          "type": "number",
+          "default": 1,
+          "min": 1,
+          "max": 4
         }
       ]
     },
@@ -2095,6 +2259,14 @@
           "label": "Ciblé",
           "type": "bool",
           "default": true
+        },
+        {
+          "key": "me",
+          "label": "M/E (1 par défaut)",
+          "type": "number",
+          "default": 1,
+          "min": 1,
+          "max": 4
         }
       ]
     },
@@ -2147,6 +2319,14 @@
           "label": "URL",
           "type": "text",
           "default": ""
+        },
+        {
+          "key": "me",
+          "label": "M/E (1 par défaut)",
+          "type": "number",
+          "default": 1,
+          "min": 1,
+          "max": 4
         }
       ]
     },
@@ -2818,6 +2998,125 @@
       "endpoint": "/state",
       "path": "missing_frames_repeated",
       "type": "number"
+    },
+    {
+      "id": "n_mes",
+      "label": "Nombre de M/E",
+      "endpoint": "/state",
+      "path": "n_mes",
+      "type": "number"
+    },
+    {
+      "id": "me1_pgm",
+      "label": "M/E 1 : PGM (entrée, ou « me<n> »)",
+      "endpoint": "/state",
+      "path": "me.1.pgm",
+      "type": "text"
+    },
+    {
+      "id": "me1_pvw",
+      "label": "M/E 1 : PVW (entrée, ou « me<n> »)",
+      "endpoint": "/state",
+      "path": "me.1.pvw",
+      "type": "text"
+    },
+    {
+      "id": "me1_on_air",
+      "label": "M/E 1 à l'antenne (sortie tally, ré-entrées comprises)",
+      "endpoint": "/state",
+      "path": "me.1.on_air",
+      "type": "bool"
+    },
+    {
+      "id": "me1_linked",
+      "label": "M/E 1 liée",
+      "endpoint": "/state",
+      "path": "me.1.linked",
+      "type": "bool"
+    },
+    {
+      "id": "me2_pgm",
+      "label": "M/E 2 : PGM (entrée, ou « me<n> »)",
+      "endpoint": "/state",
+      "path": "me.2.pgm",
+      "type": "text"
+    },
+    {
+      "id": "me2_pvw",
+      "label": "M/E 2 : PVW (entrée, ou « me<n> »)",
+      "endpoint": "/state",
+      "path": "me.2.pvw",
+      "type": "text"
+    },
+    {
+      "id": "me2_on_air",
+      "label": "M/E 2 à l'antenne (sortie tally, ré-entrées comprises)",
+      "endpoint": "/state",
+      "path": "me.2.on_air",
+      "type": "bool"
+    },
+    {
+      "id": "me2_linked",
+      "label": "M/E 2 liée",
+      "endpoint": "/state",
+      "path": "me.2.linked",
+      "type": "bool"
+    },
+    {
+      "id": "me3_pgm",
+      "label": "M/E 3 : PGM (entrée, ou « me<n> »)",
+      "endpoint": "/state",
+      "path": "me.3.pgm",
+      "type": "text"
+    },
+    {
+      "id": "me3_pvw",
+      "label": "M/E 3 : PVW (entrée, ou « me<n> »)",
+      "endpoint": "/state",
+      "path": "me.3.pvw",
+      "type": "text"
+    },
+    {
+      "id": "me3_on_air",
+      "label": "M/E 3 à l'antenne (sortie tally, ré-entrées comprises)",
+      "endpoint": "/state",
+      "path": "me.3.on_air",
+      "type": "bool"
+    },
+    {
+      "id": "me3_linked",
+      "label": "M/E 3 liée",
+      "endpoint": "/state",
+      "path": "me.3.linked",
+      "type": "bool"
+    },
+    {
+      "id": "me4_pgm",
+      "label": "M/E 4 : PGM (entrée, ou « me<n> »)",
+      "endpoint": "/state",
+      "path": "me.4.pgm",
+      "type": "text"
+    },
+    {
+      "id": "me4_pvw",
+      "label": "M/E 4 : PVW (entrée, ou « me<n> »)",
+      "endpoint": "/state",
+      "path": "me.4.pvw",
+      "type": "text"
+    },
+    {
+      "id": "me4_on_air",
+      "label": "M/E 4 à l'antenne (sortie tally, ré-entrées comprises)",
+      "endpoint": "/state",
+      "path": "me.4.on_air",
+      "type": "bool"
+    },
+    {
+      "id": "me4_linked",
+      "label": "M/E 4 liée",
+      "endpoint": "/state",
+      "path": "me.4.linked",
+      "type": "bool"
     }
   ],
   "_resources_mesure": "Cœurs DÉDIÉS (décision de Cyril, 2026-10-29) : le mélangeur ne doit plus partager le pool avec le transcodeur, les stills, le monitoring ou la passerelle — le 28/10, des cœurs gardés par des conteneurs détruits avaient réduit ce pool à 2 cœurs et le mélangeur était tombé à 22-32 i/s. Calibré sur mesure (banc dell-1 #1277, 0.23.48, 2026-10-29 vers 19h, 30 s de cgroup cpu.stat échantillonnées à la seconde, 1080p50 en mode tranche sous l'opérateur scripté de la campagne de nuit : coupes, AUTO, volets, keyers, 5-10 abonnés) : 1,86 cœur en moyenne, 2,09 en médiane, 2,53 au pire. Fils : boucle principale (PGM/CLEAN), fil PVW (0.23.40), 4 fils mvk, serveurs HTTP. Sur la Z8 (#227), keyer coupé : own 2,5-3,4 ms par image. 3 cœurs = ~1,6x la moyenne mesurée, de quoi payer les pointes et la gigue. À REMESURER avant de réduire (keyers, nombre d'entrées, volets bordés).",
@@ -2832,7 +3131,8 @@
       "scan",
       "overlay_enabled",
       "genlock",
-      "align_budget"
+      "align_budget",
+      "mes"
     ],
     "realtime": "program"
   }

@@ -130,6 +130,48 @@ def _int(v, dflt):
         return dflt
 
 
+_MAX_MES = 4
+OUTPUT_ID_ME_PVW = 100      # slot NMOS du PVW de la M/E k >= 2 : 100 + k (0.23.75)
+
+
+def n_mes(params):
+    """Nombre de M/E déployées (`mes` : un nombre ou une liste ; absent = 1) — même règle que le moteur."""
+    raw = (params or {}).get("mes")
+    if isinstance(raw, list):
+        return max(1, min(_MAX_MES, len(raw)))
+    if raw in (None, "") or isinstance(raw, bool):
+        return 1
+    return max(1, min(_MAX_MES, _int(raw, 1)))
+
+
+def _me_entry(params, me):
+    raw = (params or {}).get("mes")
+    if isinstance(raw, list) and 0 < me <= len(raw) and isinstance(raw[me - 1], dict):
+        return raw[me - 1]
+    return {}
+
+
+def me_layer_keys(params, me):
+    """Clés des couches d'une sortie de la M/E `me` : celles de la M/E 1 (keyers et DSK), ou les
+    seuls keyers k1…k<n> de la M/E k (0.23.75 : les DSK suivent la M/E 1)."""
+    if me == 1:
+        return layer_keys(params)
+    raw = _me_entry(params, me).get("n_keyers")
+    nk = max(1, min(_MAX_KEYERS, _int(raw, 1) if raw not in (None, "") else 1))
+    return ["k%d" % (i + 1) for i in range(nk)]
+
+
+def me_pvw_ports(hostname, params):
+    """PVW publiés des M/E 2…4 (`mes[k].pvw`, faux par défaut) : (k, flux) — <hôte>_me<k>_pvw."""
+    return [(k, hostname + "_me%d_pvw" % k) for k in range(2, n_mes(params) + 1)
+            if _as_bool(_me_entry(params, k).get("pvw", False))]
+
+
+def _output_me(params, d):
+    me = _int(d.get("me"), 1) if d.get("me") not in (None, "") else 1
+    return me if 1 <= me <= n_mes(params) else 1
+
+
 def layer_keys(params):
     """Clés des couches déployées, ordre de la pile : k1…k<n_keyers>, puis d1…d<n_dsk>."""
     nk = max(1, min(_MAX_KEYERS, _int(params.get("n_keyers"), 1) if params.get("n_keyers") not in (None, "") else 1))
@@ -164,12 +206,15 @@ def effective_outputs(hostname, params):
             if oid is None or oid < 0 or oid == OUTPUT_ID_PVW or oid in seen or len(outs) >= MAX_OUTPUTS:
                 continue
             seen.add(oid)
-            name = str(d.get("name") or "").strip()[:OUTPUT_NAME_MAX] or ("OUT %d" % oid)
+            me = _output_me(params, d)
+            name = (str(d.get("name") or "").strip()[:OUTPUT_NAME_MAX]
+                    or (("ME%d PGM" % me) if me != 1 else ("OUT %d" % oid)))
             shm = str(d.get("shm") or "").strip() or (hostname + "_" + output_slug(name, oid))
             t = d.get("tally", oid == OUTPUT_ID_PGM)
+            mkeys = me_layer_keys(params, me)
             outs.append(dict(id=oid, name=name, shm=shm, tally=(t.strip().lower() in ("1", "true", "yes", "on")
                                                               if isinstance(t, str) else bool(t)),
-                             layers=set(k for k in (d.get("layers") or ()) if k in keys)))
+                             layers=set(k for k in (d.get("layers") or ()) if k in mkeys), me=me))
         if not any(o["id"] == OUTPUT_ID_PGM for o in outs):
             outs.insert(0, dict(id=OUTPUT_ID_PGM, name="PGM", shm=params.get("shm_out_pgm") or (hostname + "_pgm"),
                                 tally=True, layers=set(keys)))
@@ -192,15 +237,30 @@ def effective_outputs(hostname, params):
             if "tally" in d:
                 o["tally"] = bool(d["tally"])
             if isinstance(d.get("layers"), list):
-                o["layers"] = set(k for k in d["layers"] if k in keys)
+                mkeys = me_layer_keys(params, o.get("me", 1))
+                o["layers"] = set(k for k in d["layers"] if k in mkeys)
         if pvw is not None and doc.get("pvw_base") in byid:
             pvw = doc["pvw_base"]
-    base = byid.get(OUTPUT_ID_PGM if pvw is None else pvw) or outs[0]
-    for k in keys:
-        if not any(k in o["layers"] for o in outs):
-            base["layers"].add(k)
+    # 0.23.75 : le PVW de la M/E 1 se base sur une sortie de la M/E 1 ; les couches orphelines sont
+    # celles de la M/E 1, rattachées à une de ses sorties.
     for o in outs:
-        o["layers"] = [k for k in keys if k in o["layers"]]
+        o.setdefault("me", 1)
+    if pvw is not None and byid.get(pvw, {}).get("me", 1) != 1:
+        pvw = next((o["id"] for o in outs if o["me"] == 1), None)
+    if 1 < n_mes(params) and not _as_bool(_me_entry(params, 1).get("pvw", True)) and "pvw_base" not in params:
+        pvw = None
+    outs1 = [o for o in outs if o["me"] == 1]
+    base = byid.get(OUTPUT_ID_PGM if pvw is None else pvw) or (outs1[0] if outs1 else None)
+    if base is not None and base["me"] == 1:
+        for k in keys:
+            if not any(k in o["layers"] for o in outs1):
+                base["layers"].add(k)
+    multi = n_mes(params) > 1
+    for o in outs:
+        mkeys = me_layer_keys(params, o["me"])
+        o["layers"] = [k for k in mkeys if k in o["layers"]]
+        if not multi:
+            o.pop("me", None)          # 1 M/E : documents inchangés
     return outs, pvw
 
 
@@ -241,7 +301,8 @@ def wiring_produces(hostname, params, produces):
     sortie = un port : slot = id (UUID NMOS stable : 0 PGM, 1 CLEAN, ≥ 3), libellé = son nom,
     `tally_bus` « out:<id> » (sa liste dans /state.tally.outputs), `tally_counts` = sa case tally ;
     puis le PVW (slot 2) s'il existe."""
-    if not isinstance((params or {}).get("outputs"), list) or not params["outputs"]:
+    multi = n_mes(params) > 1
+    if not multi and (not isinstance((params or {}).get("outputs"), list) or not params["outputs"]):
         return None
     outs, pvw = effective_outputs(hostname, params)
     ports = [dict(essence="video", shm=o["shm"], label=o["name"], slot=o["id"],
@@ -250,6 +311,9 @@ def wiring_produces(hostname, params, produces):
         shm = params.get("shm_out_pvw") or (hostname + "_pvw")
         st = next((p for p in produces or () if p.get("shm") == shm), None) or dict(essence="video", shm=shm, label="PVW")
         ports.append(dict(st, slot=OUTPUT_ID_PVW))
+    # PVW des M/E 2…4 (0.23.75) : slot 100 + k, stable (UUID NMOS)
+    for k, shm in (me_pvw_ports(hostname, params) if multi else ()):
+        ports.append(dict(essence="video", shm=shm, label="PVW M/E %d" % k, slot=OUTPUT_ID_ME_PVW + k))
     return ports
 
 
@@ -259,7 +323,6 @@ def outputs_apply(body, params, hostname):
     want = body.get("outputs")
     if not isinstance(want, list) or not 1 <= len(want) <= MAX_OUTPUTS:
         raise ValueError("outputs: 1..%d required" % MAX_OUTPUTS)
-    keys = layer_keys(params)
     cur, cur_pvw = effective_outputs(hostname, params)
     ids = set()
     norm = []
@@ -275,11 +338,17 @@ def outputs_apply(body, params, hostname):
         name = str(d.get("name") or "").strip()[:OUTPUT_NAME_MAX]
         if not name:
             raise ValueError("outputs: name required")
+        me = _int(d.get("me"), 0) if d.get("me") not in (None, "") else 1
+        if not 1 <= me <= n_mes(params):
+            raise ValueError("outputs: unknown me %r" % (d.get("me"),))
+        mkeys = me_layer_keys(params, me)
         lay = d.get("layers")
-        if lay is not None and (not isinstance(lay, list) or any(k not in keys for k in lay)):
+        if me != 1 and isinstance(lay, list) and any(str(k)[:1] == "d" for k in lay):
+            raise ValueError("outputs: DSKs go on M/E 1 outputs only (output of M/E %d)" % me)
+        if lay is not None and (not isinstance(lay, list) or any(k not in mkeys for k in lay)):
             raise ValueError("outputs: unknown layer in %r" % (lay,))
         norm.append(dict(id=oid, name=name, tally=bool(d.get("tally", oid == OUTPUT_ID_PGM)),
-                         layers=(list(lay) if lay is not None else None)))
+                         layers=(list(lay) if lay is not None else None), me=me))
     if OUTPUT_ID_PGM not in ids:
         raise ValueError("outputs: PGM (id 0) is always present")
     nxt = 3
@@ -303,8 +372,8 @@ def outputs_apply(body, params, hostname):
             raise ValueError("outputs: duplicate stream name %r" % d["shm"])
         slugs.add(sl)
         if d["layers"] is None:
-            d["layers"] = list(o["layers"]) if o else []
-        d["layers"] = [k for k in keys if k in d["layers"]]
+            d["layers"] = list(o["layers"]) if o and o.get("me", 1) == d["me"] else []
+        d["layers"] = [k for k in me_layer_keys(params, d["me"]) if k in d["layers"]]
     pvw = body.get("pvw_base", cur_pvw) if "pvw_base" in body else cur_pvw
     if pvw in _NONE:
         pvw = None
@@ -313,7 +382,8 @@ def outputs_apply(body, params, hostname):
         if pvw not in ids:
             raise ValueError("pvw_base: unknown output %r" % (body.get("pvw_base"),))
     new = dict(params)
-    new["outputs"] = [dict(id=d["id"], name=d["name"], shm=d["shm"], tally=d["tally"], layers=d["layers"])
+    new["outputs"] = [dict(id=d["id"], name=d["name"], shm=d["shm"], tally=d["tally"], layers=d["layers"],
+                           **({"me": d["me"]} if n_mes(params) > 1 else {}))
                       for d in norm]
     new["pvw_base"] = pvw
     doc = dict(params.get("delays") or {}) if isinstance(params.get("delays"), dict) else {}
@@ -329,6 +399,9 @@ def outputs_apply(body, params, hostname):
     # même flux → libellé appliqué à chaud (moteur, NMOS, page Câbles), cf. control_action.
     shape = lambda outs, p: ([(o["id"], o["shm"]) for o in outs], p is not None)   # noqa: E731
     changed = shape(cur, cur_pvw) != shape(new["outputs"], pvw)
+    # La M/E d'une sortie (0.23.75) fait partie de la forme : la changer redéploie.
+    changed = changed or ([(o["id"], o.get("me", 1)) for o in cur]
+                          != [(o["id"], o.get("me", 1)) for o in new["outputs"]])
     return new, changed
 
 

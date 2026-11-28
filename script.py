@@ -421,9 +421,15 @@ def _mf_repeat_whole(slot, r):
     return ref[1]
 
 
+_ME_WHOLE = dict()      # image entière (0.23.75) : ME_SRC_BASE + k -> programme de la M/E k, cette trame
+
+
 def _read_whole(slot):
     """IMAGE ENTIÈRE : (octets, ts) de l'entrée `slot`, sa dernière image valide si l'image manque
-    (mode repeat, ts None : une recopie n'a pas d'âge de transit), sinon (None, None)."""
+    (mode repeat, ts None : une recopie n'a pas d'âge de transit), sinon (None, None).
+    Programme d'une M/E (ré-entrée, 0.23.75) : celui composé juste avant dans la trame."""
+    if _is_me_src(slot):
+        return _ME_WHOLE.get(slot), None
     r = ensure_input(slot)
     f, ts = lire_frame_yuv(r)
     if f:
@@ -630,6 +636,113 @@ if _NK_ASKED != N_KEYERS:
     CONFIG_WARNING = (CONFIG_WARNING + " ; " + _nk_warn) if CONFIG_WARNING else _nk_warn
     log("CONFIG: n_keyers=%s out of range (1..%d), %d keyer(s) applied"
         % (_NK_RAW, MAX_KEYERS, N_KEYERS), "warning")
+# ─── SEVERAL M/Es IN ONE MIXER (0.23.75, 2026-11-28, Cyril's decisions) ──────────────────────
+# `mes` (absent = 1 M/E = the mixer as it always was): 1 to MAX_MES M/Es, all sharing the
+# mixer's inputs, format and delay groups. Each M/E has its BGD A/B (PGM/PVW buses), its own
+# transition and T-bar, its keyers (1-4, any type), its NEXT TRANSITION, an optional PVW output
+# and a LINKED flag (CUT/AUTO on a linked M/E fires every linked M/E on the same frame).
+# M/E 1 IS the historical state (`state["pgm"]`, `state["keyers"]`…): nothing is rewritten and a
+# config without `mes` reads exactly as before. M/E k >= 2 lives in `state["mes"][k - 2]`, a
+# dict with the SAME keys, so every M/E-scoped helper reads either through _M() (cf. _me_ctx).
+# DSKs stay GLOBAL, after M/E 1, on outputs of M/E 1 only; TIE follows M/E 1's transition.
+# RE-ENTRY (free graph, Cyril's choice): the program of any M/E — its BGD and ALL its visible
+# keyers, never a DSK — is a source ("me<k>") on the buses and the keyer fill/key of another M/E.
+# A selection that would close a loop is REFUSED (409 `me_cycle`, the loop named), never applied;
+# the compute order is the topological order of the selections, re-derived from the frame latch.
+# Forms accepted: `mes: 2` (count) or `mes: [objects with n_keyers, pvw, linked, dissolve_ms]` (M/E 1
+# first; its keyer count stays the top-level `n_keyers`). Changing the number = a redeploy.
+MAX_MES = 4
+ME_SRC_BASE = 1000          # internal slot of M/E k's program used as a source: ME_SRC_BASE + k
+
+
+def _mes_config(raw):
+    """(entries, warnings): one dict per M/E, M/E 1 first. Unreadable -> 1 M/E, SIGNALLED."""
+    if raw is None or raw == "":
+        return [dict()], []
+    if isinstance(raw, list):
+        ents = [dict(d) if isinstance(d, dict) else dict() for d in raw[:MAX_MES]]
+        warn = ["mes: %d entries, %d kept" % (len(raw), MAX_MES)] if len(raw) > MAX_MES else []
+        if not ents:
+            return [dict()], ["mes: empty list, 1 M/E"]
+        return ents, warn
+    if isinstance(raw, bool):
+        return [dict()], ["mes=%r unreadable, 1 M/E" % (raw,)]
+    try:
+        n = int(raw)
+    except (TypeError, ValueError):
+        return [dict()], ["mes=%r unreadable, 1 M/E" % (raw,)]
+    k = max(1, min(MAX_MES, n))
+    return [dict() for _ in range(k)], ([] if k == n else ["mes=%s out of range (1..%d), %d applied" % (n, MAX_MES, k)])
+
+
+_MES_CFG, _mes_warn = _mes_config(CONFIG.get("mes"))
+N_MES = len(_MES_CFG)
+
+
+def _me_cfg_nk(j):
+    if j == 0:
+        return N_KEYERS
+    raw = _MES_CFG[j].get("n_keyers")
+    try:
+        n = int(raw) if raw not in (None, "") else 1
+    except (TypeError, ValueError):
+        _mes_warn.append("M/E %d: n_keyers=%r unreadable, 1 applied" % (j + 1, raw))
+        return 1
+    if not 1 <= n <= MAX_KEYERS:
+        _mes_warn.append("M/E %d: n_keyers=%s out of range (1..%d)" % (j + 1, n, MAX_KEYERS))
+    return max(1, min(MAX_KEYERS, n))
+
+
+ME_N_KEYERS = [_me_cfg_nk(j) for j in range(N_MES)]
+# PVW published per M/E: on for M/E 1 (whose PVW keeps its own rule, `pvw_base`), off for the others.
+ME_PVW = [_as_bool(_MES_CFG[j].get("pvw", j == 0)) for j in range(N_MES)]
+if _mes_warn:
+    _w = "M/E : " + " ; ".join(_mes_warn)
+    CONFIG_WARNING = (CONFIG_WARNING + " ; " + _w) if CONFIG_WARNING else _w
+    log("CONFIG: " + "; ".join(_mes_warn), "warning")
+
+
+def _is_me_src(v):
+    """Is this internal source an M/E program (re-entry)?"""
+    return isinstance(v, int) and not isinstance(v, bool) and ME_SRC_BASE < v <= ME_SRC_BASE + MAX_MES
+
+
+def _parse_src(v):
+    """A bus or keyer source as given (input number from 0, or "me<k>") -> internal slot, or None.
+    "me<k>" is accepted for k in 1..N_MES — a loop (an M/E on itself included) is refused later,
+    with the loop named (cf. _me_cycle), not here."""
+    if isinstance(v, str):
+        s_ = v.strip().lower().replace(" ", "").replace("/", "")
+        if s_.startswith("me"):
+            try:
+                k = int(s_[2:])
+            except ValueError:
+                return None
+            return (ME_SRC_BASE + k) if 1 <= k <= N_MES else None
+    try:
+        n = int(v)
+    except (TypeError, ValueError):
+        return None
+    if 0 <= n < N_INPUTS:
+        return n
+    if ME_SRC_BASE < n <= ME_SRC_BASE + N_MES:
+        return n
+    return None
+
+
+def _src_pub(v):
+    """Internal source -> published form: the input number, or "me<k>"."""
+    return ("me%d" % (v - ME_SRC_BASE)) if _is_me_src(v) else v
+
+
+def _pub_srcs(d):
+    """`input` / `key_input` of a layer document in their published form (in place, returned)."""
+    for f in ("input", "key_input"):
+        if f in d:
+            d[f] = _src_pub(d[f])
+    return d
+
+
 KEY_GAIN_MIN = 0.1
 KEY_GAIN_MAX = 20.0
 KEYER_AUTO_MS_MAX = 10000
@@ -874,11 +987,8 @@ def _keyer_patch(k, body):
             bad.append("type")
     for key in ("input", "key_input"):
         if key in body:
-            try:
-                v = int(body[key])
-            except Exception:
-                v = -1
-            if 0 <= v < N_INPUTS:
+            v = _parse_src(body[key])       # an input, or an M/E program "me<k>" (0.23.75)
+            if v is not None:
                 k[key] = v
             else:
                 bad.append(key)
@@ -1071,6 +1181,29 @@ _wipe_composites = _composites_init()
 _KEYERS_INIT = _keyers_init()
 
 
+def _me_saved(j):
+    """Persisted document of M/E j+1 (`delays.mes[j]`, cf. GET /delays), or an empty dict."""
+    d = CONFIG.get("delays")
+    lst = d.get("mes") if isinstance(d, dict) else None
+    doc = lst[j] if isinstance(lst, list) and j < len(lst) else None
+    return doc if isinstance(doc, dict) else dict()
+
+
+def _me_keyers_init(j):
+    """Keyers of M/E j+1 (j >= 1) at start: defaults, then its persisted document — same rules as
+    _keyers_init (an unreadable field keeps its default, an extra keyer is ignored)."""
+    ks = [_keyer_default() for _ in range(ME_N_KEYERS[j])]
+    saved = _me_saved(j).get("keyers")
+    for k, doc in zip(ks, saved if isinstance(saved, list) else ()):
+        if isinstance(doc, dict):
+            for key in list(doc):
+                _keyer_patch(k, {{key: doc[key]}})
+    return ks
+
+
+_ME_KEYERS_INIT = [None] + [_me_keyers_init(j) for j in range(1, N_MES)]
+
+
 def _dsk_default():
     """Réglages d'un DSK : ceux d'un keyer, type web par défaut (sans URL : aucun onglet, rien à
     composer), jamais dans le CLEAN, non lié."""
@@ -1127,7 +1260,8 @@ def _web_limit_init():
     global CONFIG_WARNING
     n = 0
     dropped = []
-    for name, lst in (("dsk", _DSKS_INIT), ("keyer", _KEYERS_INIT)):
+    for name, lst in ((("dsk", _DSKS_INIT), ("keyer", _KEYERS_INIT))
+                      + tuple(("M/E %d keyer" % (j + 1), _ME_KEYERS_INIT[j]) for j in range(1, N_MES))):
         for i, k in enumerate(lst):
             if _is_web_layer(k):
                 if n < WEB_LAYERS_MAX:
@@ -1200,6 +1334,8 @@ def _layer_of_key(key):
 
 def _out_has(o, li, k):
     """La couche `li` (réglages `k`) est-elle sur la sortie `o` ? Sortie 1 : un keyer par son `clean`."""
+    if o.get("me", 1) != 1:
+        return li in o.get("layers", ())     # output of another M/E (0.23.75): its list, no `clean`
     if o["id"] == OUTPUT_ID_CLEAN and li < N_KEYERS:
         return bool(k.get("clean"))
     return li in o["layers"]
@@ -1207,13 +1343,37 @@ def _out_has(o, li, k):
 
 def _out_set(o, li, on):
     """Met (ou retire) la couche `li` sur la sortie `o` (appelant sous state_lock s'il y en a un)."""
-    if o["id"] == OUTPUT_ID_CLEAN and li < N_KEYERS:
+    if o["id"] == OUTPUT_ID_CLEAN and li < N_KEYERS and o.get("me", 1) == 1:
         _KEYERS_INIT[li]["clean"] = bool(on)
         return
     if on:
         o["layers"].add(li)
     else:
         o["layers"].discard(li)
+
+
+def _me_layer_of_key(key, me):
+    """Layer number of `key` on an output of M/E `me` (0.23.75): M/E 1 = _layer_of_key; another
+    M/E only has its own keyers « k<n> » — a DSK is never on it (None)."""
+    if me == 1:
+        return _layer_of_key(key)
+    s_ = str(key or "").strip().lower()
+    try:
+        n = int(s_[1:])
+    except (TypeError, ValueError):
+        return None
+    return (n - 1) if s_[:1] == "k" and 1 <= n <= ME_N_KEYERS[me - 1] else None
+
+
+def _me_of_output(d):
+    """M/E of an output document (`me`, 1 when absent), or None if unknown on this mixer."""
+    if d.get("me") in (None, ""):
+        return 1
+    try:
+        me = int(d.get("me"))
+    except (TypeError, ValueError):
+        return None
+    return me if 1 <= me <= N_MES else None
 
 
 def _outputs_init():
@@ -1241,15 +1401,23 @@ def _outputs_init():
                 warn.append("output %r ignored" % (d.get("id"),))
                 continue
             seen.add(oid)
-            name = str(d.get("name") or "").strip()[:OUTPUT_NAME_MAX] or ("OUT %d" % oid)
+            # M/E of the output (0.23.75) — 1 when absent; its layers are that M/E's keyers (+ DSKs on M/E 1)
+            me = _me_of_output(d)
+            if me is None:
+                warn.append("output %d: me %r unknown, M/E 1 used" % (oid, d.get("me")))
+                me = 1
+            name = (str(d.get("name") or "").strip()[:OUTPUT_NAME_MAX]
+                    or (("ME%d PGM" % me) if me != 1 else ("OUT %d" % oid)))
             shm = str(d.get("shm") or "").strip() or (HOSTNAME + "_" + _output_slug(name, oid))
             lay = set()
             for key in d.get("layers") or ():
-                li = _layer_of_key(key)
+                li = _me_layer_of_key(key, me)
                 if li is not None:
                     lay.add(li)
+                elif me != 1 and str(key or "").strip().lower()[:1] == "d":
+                    warn.append("output %d (M/E %d): DSK %s refused, DSKs are on M/E 1 outputs only" % (oid, me, key))
             outs.append(dict(id=oid, name=name, shm=shm, tally=_as_bool(d.get("tally", oid == OUTPUT_ID_PGM)),
-                             layers=lay))
+                             layers=lay, me=me))
         if not any(o["id"] == OUTPUT_ID_PGM for o in outs):
             # PGM toujours présent : sorties illisibles → le PGM de l'ancien schéma, SIGNALÉ.
             warn.append("PGM missing, restored")
@@ -1273,9 +1441,13 @@ def _outputs_init():
         o1 = next((o for o in outs if o["id"] == OUTPUT_ID_CLEAN), None)
         if o1 is not None:
             for i in range(N_KEYERS):
-                _KEYERS_INIT[i]["clean"] = i in o1["layers"]
+                _KEYERS_INIT[i]["clean"] = i in o1["layers"] and o1["me"] == 1
     for o in outs:
         o["var"] = _OUT_VAR.get(o["id"], "out_o%d" % o["id"])
+        o.setdefault("me", 1)
+    # M/E 1 without its PVW (0.23.75, `mes[0].pvw` false) when `pvw_base` does not say otherwise.
+    if not ME_PVW[0] and "pvw_base" not in CONFIG:
+        pvw_base = None
     # État à chaud persisté (POST /outputs) : il l'emporte, sortie par sortie.
     dl = CONFIG.get("delays")
     doc = dl.get("outputs") if isinstance(dl, dict) else None
@@ -1288,18 +1460,28 @@ def _outputs_init():
             if "tally" in d:
                 o["tally"] = _as_bool(d["tally"])
             if isinstance(d.get("layers"), list):
-                want = set(li for li in (_layer_of_key(x) for x in d["layers"]) if li is not None)
-                for li in every:
+                want = set(li for li in (_me_layer_of_key(x, o["me"]) for x in d["layers"]) if li is not None)
+                for li in (every if o["me"] == 1 else range(ME_N_KEYERS[o["me"] - 1])):
                     _out_set(o, li, li in want)
         b = doc.get("pvw_base")
         if pvw_base is not None and b in byid:
             pvw_base = b
+    # The PVW of M/E 1 shows the future state of an output OF M/E 1 (0.23.75).
+    if pvw_base is not None and next((o["me"] for o in outs if o["id"] == pvw_base), 1) != 1:
+        alt = next((o["id"] for o in outs if o["me"] == 1), None)
+        warn.append("pvw_base %r is on another M/E, %s used" % (pvw_base, alt))
+        pvw_base = alt
+    # Layer orphans are M/E 1's layers, re-homed on an M/E 1 output (an M/E k keyer on no output
+    # still composes the program of its M/E, the one used as a re-entry source).
+    outs_ = outs
+    outs = [o for o in outs_ if o["me"] == 1] or [dict(id=-1, me=1, layers=set(every))]
     # Couche sur AUCUNE sortie (ajoutée au redéploiement) → la sortie de base du PVW, seule.
     base = next((o for o in outs if o["id"] == (OUTPUT_ID_PGM if pvw_base is None else pvw_base)), outs[0])
     lays = _KEYERS_INIT + _DSKS_INIT
     for li in every:
         if not any(_out_has(o, li, lays[li]) for o in outs):
             _out_set(base, li, True)
+    outs = outs_
     if warn:
         w = "sorties : " + " ; ".join(warn)
         CONFIG_WARNING = (CONFIG_WARNING + " ; " + w) if CONFIG_WARNING else w
@@ -1326,14 +1508,20 @@ def _layer_label(i):
 
 def _out_layers_pub(o):
     """Clés des couches de la sortie, dans l'ordre de la pile (appelant sous state_lock)."""
+    if o.get("me", 1) != 1:          # output of another M/E (0.23.75): its keyers only
+        return ["k%d" % (li + 1) for li in range(ME_N_KEYERS[o["me"] - 1]) if li in o["layers"]]
     lays = state["keyers"] + state["dsks"]
     return [_layer_key(li) for li in range(N_LAYERS) if _out_has(o, li, lays[li])]
 
 
 def _outputs_pub():
     """Sorties publiées (/state.outputs) : id, nom, flux, tally, couches (appelant sous state_lock)."""
-    return [dict(id=o["id"], name=o["name"], shm=o["shm"], tally=bool(o["tally"]), layers=_out_layers_pub(o))
-            for o in OUTPUTS]
+    pub = [dict(id=o["id"], name=o["name"], shm=o["shm"], tally=bool(o["tally"]), layers=_out_layers_pub(o))
+           for o in OUTPUTS]
+    if N_MES > 1:                    # (0.23.75) the M/E of each output — absent on a 1-M/E mixer
+        for d, o in zip(pub, OUTPUTS):
+            d["me"] = o.get("me", 1)
+    return pub
 
 
 def _outputs_doc():
@@ -1345,7 +1533,8 @@ def _outputs_doc():
 def _latch_outputs():
     """Instantané des sorties pour LA trame (appelant sous state_lock) : [(id, couches hors keyers
     de la sortie 1, tally)] — l'appartenance d'un keyer à la sortie 1 est son `clean`, figé au latch."""
-    return [dict(id=o["id"], var=o["var"], tally=bool(o["tally"]), layers=frozenset(o["layers"]))
+    return [dict(id=o["id"], var=o["var"], tally=bool(o["tally"]), layers=frozenset(o["layers"]),
+                 me=o.get("me", 1))
             for o in OUTPUTS]
 
 
@@ -1417,7 +1606,7 @@ def _keyer_settings(k):
     """Réglages persistables d'un keyer (copie, sans l'état d'antenne)."""
     d = dict((f, k[f]) for f in _KEYER_PERSIST)
     d["mask"] = dict(k["mask"])
-    return d
+    return _pub_srcs(d)
 
 
 def _preset_name(v):
@@ -1524,11 +1713,218 @@ state = {{
     "wipe_composites": _wipe_composites,
 }}
 
+
+# ─── M/E 2..4 (0.23.75) : same keys as M/E 1's in `state` ──────────────────────────────────
+def _preset_of(saved):
+    """Transition preset of an M/E from its persisted document — same rules as _preset_init."""
+    saved = saved if isinstance(saved, dict) else dict()
+    mode = str(saved.get("mode") or "dissolve").strip().lower()
+    comp = _composite_name(saved.get("composite"))
+    return dict(mode=mode if mode in TRANSITION_MODES else "dissolve", wipe=_wipe_norm(saved.get("wipe")),
+                composite=comp if comp in _wipe_composites else None)
+
+
+def _me_dissolve(j):
+    """Default AUTO duration of M/E j+1 (persisted, else `mes[j].dissolve_ms`, else the mixer's)."""
+    saved = _me_saved(j)
+    raw = saved["dissolve_ms"] if "dissolve_ms" in saved else _MES_CFG[j].get("dissolve_ms")
+    try:
+        return max(0, min(10000, int(raw))) if raw not in (None, "") else INITIAL_DISSOLVE_MS
+    except (TypeError, ValueError):
+        return INITIAL_DISSOLVE_MS
+
+
+def _me_linked(j):
+    """LINKED flag of M/E j+1 at start: persisted (hot, POST /me/linked), else `mes[j].linked`."""
+    saved = _me_saved(j)
+    return _as_bool(saved["linked"] if "linked" in saved else _MES_CFG[j].get("linked", False))
+
+
+_ME_KEYS = frozenset(("n", "pgm", "pvw", "transition", "manual_mix", "preset", "keyers", "keyer",
+                      "key_autos", "next_targets", "default_dissolve_ms", "linked", "pvw_on", "pvw_shm"))
+
+
+class _MeState(dict):
+    """State of M/E k >= 2: its OWN M/E keys (_ME_KEYS); any other key is the mixer's (`state`),
+    read AND written there. A control route written against `state` therefore addresses the right
+    M/E unchanged once it reads `state = _M()` (cf. ControlHandler._do_POST_routes)."""
+    def __missing__(self, key):
+        return state[key]
+
+    def __setitem__(self, key, value):
+        if key in _ME_KEYS:
+            dict.__setitem__(self, key, value)
+        else:
+            state[key] = value
+
+
+def _me_new(j):
+    """State of M/E j+1 (j >= 1). Buses, transitions and AUTOs are not persisted (like M/E 1's)."""
+    ks = _ME_KEYERS_INIT[j]
+    return _MeState(n=j + 1, pgm=0, pvw=(1 if N_INPUTS > 1 else 0), transition=None, manual_mix=None,
+                preset=_preset_of(_me_saved(j).get("preset")), keyers=ks, keyer=ks[0], key_autos=dict(),
+                next_targets=dict(bgd=True, keyers=[False] * len(ks)),
+                default_dissolve_ms=_me_dissolve(j), linked=_me_linked(j), pvw_on=bool(ME_PVW[j]),
+                pvw_shm=(HOSTNAME + "_me%d_pvw" % (j + 1)))
+
+
+state["linked"] = _me_linked(0)                 # M/E 1's LINKED flag (it matters from 2 M/Es)
+state["mes"] = [_me_new(j) for j in range(1, N_MES)]
+_ME_TL = threading.local()
+
+
+def _M():
+    """State of the M/E this thread addresses (cf. _me_ctx) — M/E 1, i.e. `state`, by default."""
+    m = getattr(_ME_TL, "M", None)
+    return state if m is None else m
+
+
+def _me_state(k):
+    return state if k == 1 else state["mes"][k - 2]
+
+
+def _me_num(M=None):
+    M = _M() if M is None else M
+    return 1 if M is state else M["n"]
+
+
+class _me_ctx(object):
+    """`with _me_ctx(k):` — the M/E-scoped helpers (_layers, _layer, _targeted_keyers,
+    _latch_keyers, _pvw_future…) and the control routes address M/E k, on THIS thread only: the
+    video loop and the control plane never see each other's choice."""
+    def __init__(self, k):
+        self.M = _me_state(k)
+
+    def __enter__(self):
+        self.prev = getattr(_ME_TL, "M", None)
+        _ME_TL.M = self.M
+        return self.M
+
+    def __exit__(self, *a):
+        _ME_TL.M = self.prev
+        return False
+
+
+def _me_srcs(M):
+    """Every source the SELECTIONS of an M/E name — buses, both sides of a transition or T-bar,
+    every keyer on air or not (and the DSKs on M/E 1): the edges of the re-entry graph. Taken
+    from selections, not from what is on air, so a keyer going on air never closes a loop."""
+    out = [M["pgm"], M["pvw"]]
+    for name in ("transition", "manual_mix"):
+        b = (M.get(name) or dict()).get("bgd") or dict()
+        out += [b.get("from_idx"), b.get("to_idx"), b.get("flip_to_pvw")]
+    for k in M["keyers"] + (state["dsks"] if M is state else []):
+        out += [k.get("input"), k.get("key_input")]
+    return out
+
+
+def _me_graph():
+    """{{M/E: M/Es whose program it reads}} — from the current selections."""
+    return dict((k, set(v - ME_SRC_BASE for v in _me_srcs(_me_state(k)) if _is_me_src(v)))
+                for k in range(1, N_MES + 1))
+
+
+def _me_cycle(g=None):
+    """A loop of the re-entry graph as [k, …, k] (an M/E on itself: [k, k]), or None."""
+    g = _me_graph() if g is None else g
+    color = dict()
+    stack = []
+
+    def visit(k):
+        color[k] = 1
+        stack.append(k)
+        for d in sorted(g.get(k, ())):
+            if color.get(d) == 1:
+                return stack[stack.index(d):] + [d]
+            if color.get(d) is None:
+                r = visit(d)
+                if r:
+                    return r
+        stack.pop()
+        color[k] = 2
+        return None
+    for k in sorted(g):
+        if color.get(k) is None:
+            r = visit(k)
+            if r:
+                return r
+    return None
+
+
+def _me_topo(g, roots=None):
+    """COMPUTE ORDER: every M/E after the M/Es it reads (dependencies first) — all of them, or
+    only what `roots` need. None on a loop (never expected: a loop is refused at selection)."""
+    order = []
+    mark = dict()
+
+    def visit(k):
+        if mark.get(k) == 2:
+            return True
+        if mark.get(k) == 1:
+            return False
+        mark[k] = 1
+        for d in sorted(g.get(k, ())):
+            if not visit(d):
+                return False
+        mark[k] = 2
+        order.append(k)
+        return True
+    for k in (sorted(g) if roots is None else roots):
+        if not visit(k):
+            return None
+    return order
+
+
+def _me_would_loop(M, srcs):
+    """The loop that selecting `srcs` on M/E `M` would close, or None (appelant sous state_lock).
+    EXACT although the old selection is not removed: a new edge out of M closes a loop iff its
+    target reaches M, and such a path never uses an edge leaving M."""
+    g = _me_graph()
+    k = _me_num(M)
+    g[k] = set(g[k]) | set(v - ME_SRC_BASE for v in srcs if _is_me_src(v))
+    return _me_cycle(g)
+
+
+def _me_loop_refusal(cyc):
+    """409 body of a refused selection: the loop is NAMED (code `me_cycle`, i18n'd by the page)."""
+    path = " → ".join("M/E %d" % k for k in cyc)
+    return dict(error="me_cycle", code="me_cycle", params=dict(cycle=path),
+                message="selection refused: it would close the loop " + path)
+
+
+def _me_break_loops():
+    """At start (persisted documents edited by hand, `mes` reduced): any loop is broken — the
+    sources that close it fall back to input 1, SIGNALLED. Never at run time: refused there."""
+    global CONFIG_WARNING
+    fixed = []
+    for _ in range(16):
+        cyc = _me_cycle()
+        if not cyc:
+            break
+        a, b = cyc[0], cyc[1]
+        M = _me_state(a)
+        src = ME_SRC_BASE + b
+        for key in ("pgm", "pvw"):
+            if M[key] == src:
+                M[key] = 0
+        for k in M["keyers"] + (state["dsks"] if M is state else []):
+            for f in ("input", "key_input"):
+                if k.get(f) == src:
+                    k[f] = 0
+        fixed.append("M/E %d → M/E %d" % (a, b))
+    if fixed:
+        w = "ré-entrées en boucle retirées : " + ", ".join(fixed)
+        CONFIG_WARNING = (CONFIG_WARNING + " ; " + w) if CONFIG_WARNING else w
+        log("CONFIG: re-entry loops broken at start: " + ", ".join(fixed), "warning")
+
+
+_me_break_loops()
+
 def _nr_after(used):
     """Fin d'une transition du fond (appelant sous state_lock) : en N/R, le sens du PROCHAIN volet
     s'inverse — seulement si ce qui vient d'être joué ÉTAIT un volet (`used` = preset capté au
     départ ; un fondu ne consomme pas de sens)."""
-    w = state["preset"]["wipe"]
+    w = _M()["preset"]["wipe"]
     if w.get("alternate") and used and used.get("mode") == "wipe":
         w["reverse"] = not w.get("reverse")
 
@@ -1537,7 +1933,7 @@ def _snapshot_preset():
     """Copie défensive du preset courant — capté au moment de créer un mix. Elle fige ce qui est
     GÉOMÉTRIQUE (mode, direction, sens) : changé en cours de volet, le bord sauterait. L'adoucissement,
     lui, n'est PAS lu ici mais à chaque trame (_live_wipe_preset)."""
-    p = state["preset"]
+    p = _M()["preset"]
     snap = {{"mode": p["mode"], "wipe": dict(p["wipe"])}}
     # Volet composé (0.23.45) : sa définition est FIGÉE au départ, comme la géométrie d'un volet.
     doc = state["wipe_composites"].get(p.get("composite") or "")
@@ -1558,7 +1954,7 @@ def _live_wipe_preset(frozen):
     if not frozen:
         return frozen
     w = dict(frozen.get("wipe") or dict())
-    cur = state["preset"]["wipe"]
+    cur = _M()["preset"]["wipe"]
     for f in WIPE_LIVE:             # douceur et bordure (0.23.44) : vivantes ; la géométrie, figée
         if f in cur:
             w[f] = cur[f]
@@ -1578,21 +1974,29 @@ def _keyer_idx(body):
             i = 0
     except Exception:
         return None
-    return i if 0 <= i < N_KEYERS else None
+    return i if 0 <= i < len(_M()["keyers"]) else None
 
 
 def _layers():
     """Toutes les couches, dans l'ordre de composition : keyers (1 dessous), puis DSK."""
+    M = _M()
+    if M is not state:
+        return list(M["keyers"])        # M/E k (0.23.75): its keyers, never a DSK
     return state["keyers"] + state["dsks"]
 
 
 def _layer(i):
     """Couche i (0-based) : un keyer si i < N_KEYERS, sinon le DSK i − N_KEYERS."""
+    M = _M()
+    if M is not state:
+        return M["keyers"][i]           # M/E k (0.23.75): keyers only
     return state["keyers"][i] if i < N_KEYERS else state["dsks"][i - N_KEYERS]
 
 
 def _dsk_items():
     """[(numéro de couche, DSK)] — le numéro de couche indexe les mouvements."""
+    if _M() is not state:
+        return []                       # DSKs belong to M/E 1 (0.23.75)
     return [(N_KEYERS + j, d) for j, d in enumerate(state["dsks"])]
 
 
@@ -1605,20 +2009,21 @@ def _keyer_part(i):
 
 def _targeted_keyers():
     """Couches emportées par la prochaine transition : les keyers ciblés, puis les DSK LIÉS (tie)."""
-    return ([i for i, on in enumerate(state["next_targets"]["keyers"]) if on]
+    return ([i for i, on in enumerate(_M()["next_targets"]["keyers"]) if on]
             + [L for L, d in _dsk_items() if d.get("tie")])
 
 
 def _cancel_keyer_motion(i):
     """Retire le keyer i de toute transition M/E, T-bar ou AUTO en cours (sous state_lock).
     Un mouvement qui ne porte plus rien disparaît ; la couche BGD, elle, continue."""
+    M = _M()
     for name in ("manual_mix", "transition"):
-        mv = state[name]
+        mv = M[name]
         if mv and i in (mv.get("keyers") or dict()):
             mv["keyers"].pop(i, None)
             if not mv["keyers"] and not mv.get("bgd"):
-                state[name] = None
-    state["key_autos"].pop(i, None)
+                M[name] = None
+    M["key_autos"].pop(i, None)
 
 
 def _progress(start, duration_ms):
@@ -1656,8 +2061,8 @@ def _latch_keyers(manual, trans):
         kl["mask"] = dict(k["mask"])
         kl["_i"] = i                # numéro du keyer (carte de motif servie pendant un recalcul)
         # couche web (0.23.52) : image de la page figée pour toute la trame (None = pas encore rendue)
-        kl["_web"] = _web_frame(i) if kl.get("type") == "web" else None
-        au = state["key_autos"].get(i)
+        kl["_web"] = _web_frame(_web_id(i)) if kl.get("type") == "web" else None
+        au = _M()["key_autos"].get(i)
         kl["alpha"] = _keyer_alpha(i, k["active"], manual, trans, au)
         kl["wmask"] = None
         # AUTO propre en VOLET : le keyer est composé à pleine opacité, puis révélé par le masque
@@ -1670,7 +2075,7 @@ def _latch_keyers(manual, trans):
             kl["wmask"] = _wipe_masks(kl["alpha"], dict(direction=au.get("dir", k.get("auto_dir", "horizontal")),
                                                         reverse=bool(au.get("rev", k.get("auto_rev"))),
                                                         softness=float(k.get("auto_soft", 0.10))),
-                                      owner=("k", i))[0]
+                                      owner=(("k", i) if _M() is state else ("k", i, _me_num())))[0]
             kl["alpha"] = 1.0
         out.append(kl)
     return out
@@ -1699,15 +2104,16 @@ def _pvw_future(pgm, pvw, manual, trans, keyers_now):
         bgd = me["bgd"].get("to_idx", pvw) if me.get("bgd") else pgm
         parts = me.get("keyers") or dict()
         vis = [bool(parts[i]["to_active"]) if i in parts else bool(k["active"])
-               for i, k in enumerate(state["keyers"])]
+               for i, k in enumerate(_M()["keyers"])]
         # DSK (0.23.52) : même règle — emporté (lié au départ), son état d'arrivée ; sinon son état
         vis += [bool(parts[L]["to_active"]) if L in parts else bool(d["active"]) for L, d in _dsk_items()]
     else:
-        nt = state["next_targets"]
+        M = _M()
+        nt = M["next_targets"]
         bgd = pvw if nt["bgd"] else pgm
         vis = []
-        for i, k in enumerate(state["keyers"]):
-            au = state["key_autos"].get(i)
+        for i, k in enumerate(M["keyers"]):
+            au = M["key_autos"].get(i)
             on = bool(au["to_active"]) if au is not None else bool(k["active"])
             vis.append(on != bool(nt["keyers"][i]))
         # DSK (0.23.52) : visible ⇔ (à l'antenne, ou état d'arrivée de son AUTO) XOR (lié)
@@ -1717,6 +2123,8 @@ def _pvw_future(pgm, pvw, manual, trans, keyers_now):
             vis.append(on != bool(d.get("tie")))
     # 0.23.53 : le PVW montre l'état futur de SA sortie de base — ses couches seulement.
     base = _output(state["pvw_base"]) if state.get("pvw_base") is not None else None
+    if _M() is not state or (base is not None and base.get("me", 1) != 1):
+        base = None     # M/E k (0.23.75): its PVW shows all its keyers in their future state
     out = []
     for pos, (kl, v) in enumerate(zip(keyers_now, vis)):
         kp = dict(kl)
@@ -1922,30 +2330,31 @@ def _guard_reopen(r):
 
 def _finish_keyer_autos():
     """AUTO de keyer arrivés à terme → état final (appelant sous state_lock)."""
-    for i, au in list(state["key_autos"].items()):
+    M = _M()
+    for i, au in list(M["key_autos"].items()):
         if _progress(au["start"], au["duration_ms"]) >= 1.0:
             k = _layer(i)               # keyer ou DSK (0.23.52)
             k["active"] = au["to_active"]
             if k.get("auto_alt") and au.get("mode", k.get("auto_mode")) == "wipe":
                 k["auto_rev"] = not k.get("auto_rev")      # N/R : sens inversé pour le prochain AUTO
-            state["key_autos"].pop(i, None)
+            M["key_autos"].pop(i, None)
 
 
 def _keyers_doc():
     """Réglages persistables des keyers (appelant sous state_lock)."""
     out = []
-    for k in state["keyers"]:
+    for k in _M()["keyers"]:            # the M/E addressed (0.23.75)
         d = dict((f, k[f]) for f in _KEYER_PERSIST)
         d["mask"] = dict(k["mask"])
-        out.append(d)
+        out.append(_pub_srcs(d))
     return out
 
 
 def _targets_pub():
-    t = state["next_targets"]
+    t = _M()["next_targets"]
     return {{"bgd": bool(t["bgd"]), "keyer": bool(t["keyers"][0]), "keyers": list(t["keyers"]),
             # DSK liés (0.23.52) : emportés par la prochaine transition du fond
-            "dsks": [bool(d.get("tie")) for d in state["dsks"]]}}
+            "dsks": [bool(d.get("tie")) for d in state["dsks"]] if _M() is state else []}}
 
 
 def _dsks_doc():
@@ -1956,7 +2365,7 @@ def _dsks_doc():
         mv.update((state[name] or dict()).get("keyers") or dict())
     mv.update(state["key_autos"])
     for L, d in _dsk_items():
-        doc = dict((f, d[f]) for f in _KEYER_PERSIST if f != "clean")
+        doc = _pub_srcs(dict((f, d[f]) for f in _KEYER_PERSIST if f != "clean"))
         doc["mask"] = dict(d["mask"])
         for f in _DSK_PERSIST_EXTRA:
             doc[f] = bool(d.get(f))
@@ -1983,24 +2392,26 @@ def _dsks_pub():
                        or L in state["key_autos"])
         d["auto"] = L in state["key_autos"]
         d["web"] = _web_status(L) if k.get("type") == "web" else None
-        out.append(d)
+        out.append(_pub_srcs(d))
     return out
 
 
 def _keyers_pub():
     """Keyers publiés dans /state (appelant sous state_lock) : réglages, état d'antenne et
     mouvement en cours — `active` est l'état ON AIR, lisible en condition de macro."""
-    mm = state["manual_mix"] or dict()
-    tr = state["transition"] or dict()
+    M = _M()
+    mm = M["manual_mix"] or dict()
+    tr = M["transition"] or dict()
     out = []
-    for i, k in enumerate(state["keyers"]):
+    for i, k in enumerate(M["keyers"]):
         d = dict(k)
         d["mask"] = dict(k["mask"])
         d["n"] = i + 1
         d["moving"] = (i in (mm.get("keyers") or dict()) or i in (tr.get("keyers") or dict())
-                       or i in state["key_autos"])
-        d["auto"] = i in state["key_autos"]
-        d["web"] = _web_status(i) if k.get("type") == "web" else None
+                       or i in M["key_autos"])
+        d["auto"] = i in M["key_autos"]
+        d["web"] = _web_status(_web_id(i)) if k.get("type") == "web" else None
+        d["input"] = _src_pub(d["input"]); d["key_input"] = _src_pub(d["key_input"])   # "me<k>" (0.23.75)
         out.append(d)
     return out
 
@@ -2032,7 +2443,27 @@ def _web_rgba(i):
     return e["rgba"] if e else None
 
 
+def _web_id(i):
+    """Key of keyer i of the M/E addressed in the web-page store: the layer number on M/E 1,
+    100·k + i on M/E k (0.23.75) — one Chromium tab per web layer, whatever its M/E."""
+    M = _M()
+    return i if M is state else 100 * M["n"] + i
+
+
+def _web_others():
+    """Web layers WITH a URL on the M/Es other than the one addressed (appelant sous state_lock)."""
+    M = _M()
+    n = 0
+    for k in range(1, N_MES + 1):
+        Mk = _me_state(k)
+        if Mk is not M:
+            n += _web_count(Mk["keyers"] + (state["dsks"] if Mk is state else []))
+    return n
+
+
 def _layer_name(i):
+    if i >= 100:
+        return "me%d_keyer%d" % (i // 100, i % 100 + 1)
     return ("keyer%d" % (i + 1)) if i < N_KEYERS else ("dsk%d" % (i - N_KEYERS + 1))
 
 
@@ -2140,6 +2571,57 @@ def _unsync_step(timing, flagged, cnt):
         elif not late and -c >= UNSYNC_OFF_S:
             out.discard(int(k))
     return tuple(sorted(out & free)), new_cnt
+
+
+def _me_on_air(k):
+    """M/E k visible on an output that counts for the tally — directly, or through a re-entry
+    (cf. _tally_multi). 1 M/E: some output counts for the tally."""
+    t = _tally_now.get("mes")
+    if t is not None:
+        return bool((t.get(str(k)) or dict()).get("on_air"))
+    return k == 1 and any(o["tally"] for o in OUTPUTS)
+
+
+def _me_brief(k):
+    """Short state of M/E k for macro conditions (appelant sous state_lock)."""
+    M = _me_state(k)
+    return dict(pgm=_src_pub(M["pgm"]), pvw=_src_pub(M["pvw"]), on_air=_me_on_air(k),
+                linked=bool(M["linked"]), transition=M["transition"] is not None)
+
+
+def _me_doc(k):
+    """Full document of M/E k in /state.mes (2 M/Es or more ; appelant sous state_lock) — the
+    same fields as M/E 1's at the top level of /state, for the page and the macros."""
+    with _me_ctx(k) as M:
+        tr = M["transition"]
+        mm = M["manual_mix"]
+        nk = len(M["keyers"])
+        t = (_tally_now.get("mes") or dict()).get(str(k)) or dict()
+        return dict(
+            n=k, pgm=_src_pub(M["pgm"]), pvw=_src_pub(M["pvw"]),
+            transition=(None if tr is None else dict(
+                start=tr.get("start"), duration_ms=tr.get("duration_ms"),
+                elapsed_ms=int(max(0.0, (time.time() - (tr.get("start") or time.time())) * 1000.0)),
+                from_idx=_src_pub((tr.get("bgd") or dict()).get("from_idx")),
+                to_idx=_src_pub((tr.get("bgd") or dict()).get("to_idx")))),
+            transition_targets=(None if tr is None else dict(
+                bgd=tr.get("bgd") is not None,
+                keyers=sorted(i + 1 for i in (tr.get("keyers") or dict()) if i < nk),
+                dsks=sorted(i - nk + 1 for i in (tr.get("keyers") or dict()) if i >= nk))),
+            manual_mix=(None if mm is None else dict(
+                alpha=mm["alpha"],
+                bgd=(None if mm.get("bgd") is None else dict(from_idx=_src_pub(mm["bgd"]["from_idx"]),
+                                                             to_idx=_src_pub(mm["bgd"]["to_idx"]))),
+                keyers=dict((str(i + 1), dict(p)) for i, p in (mm.get("keyers") or dict()).items() if i < nk))),
+            preset=dict(mode=M["preset"]["mode"], wipe=dict(M["preset"]["wipe"]),
+                        composite=M["preset"].get("composite")),
+            keyers=_keyers_pub(), n_keyers=nk, next_targets=_targets_pub(),
+            linked=bool(M["linked"]), default_dissolve_ms=M["default_dissolve_ms"],
+            pvw_published=(HAS_PVW if k == 1 else bool(M["pvw_on"])),
+            pvw_shm=((SHM_OUT_PVW if HAS_PVW else None) if k == 1 else (M["pvw_shm"] if M["pvw_on"] else None)),
+            outputs=[o["id"] for o in OUTPUTS if o.get("me", 1) == k],
+            on_air=_me_on_air(k), on_air_via=list(t.get("via") or ()),
+            tally=dict(pgm=list(t.get("pgm") or ()), pvw=list(t.get("pvw") or ())))
 
 
 def _state_doc():
@@ -2294,6 +2776,24 @@ def _state_doc():
         # state_field par slot (topologie / câblage générique)
         for _i in range(N_INPUTS):
             s["input_%d" % (_i + 1)] = state["inputs"][_i]
+        # M/E (0.23.75) : `me.<k>.pgm|pvw|on_air` (états de macro ; `pgm` reste celui de la M/E 1),
+        # ordre de calcul, et — à partir de 2 M/E — le document complet de chaque M/E (`mes`).
+        s["pgm"] = _src_pub(s["pgm"])
+        s["pvw"] = _src_pub(s["pvw"])
+        s["n_mes"] = N_MES
+        s["max_mes"] = MAX_MES
+        s["caps"]["n_mes"] = N_MES
+        s["caps"]["max_mes"] = MAX_MES
+        s["caps"]["me_n_keyers"] = list(ME_N_KEYERS)
+        s["linked"] = bool(state["linked"])
+        s["me_order"] = list(_me_topo(_me_graph()) or [])
+        s["me"] = dict((str(_k), _me_brief(_k)) for _k in range(1, N_MES + 1))
+        # M/E absentes : présentes à vide — un état de macro `me.<k>.*` reste lisible quel que soit
+        # le nombre de M/E déployées (comme outputs_tally).
+        for _k in range(N_MES + 1, MAX_MES + 1):
+            s["me"][str(_k)] = dict(pgm=None, pvw=None, on_air=False, linked=False, transition=False)
+        if N_MES > 1:
+            s["mes"] = [_me_doc(_k) for _k in range(1, N_MES + 1)]
     s["inputs_timing"] = _inputs_timing()   # hors verrou : il le reprend
     # Temps perdu par la boucle PGM (0.23.69) — HORS du verrou d'état, que la boucle prend au latch :
     # même objet que :8080 (cf. TEMPS PERDU PAR LA BOUCLE PGM).
@@ -2408,6 +2908,7 @@ def _hot_bus(bus, target):
     laisse PGM = PVW (même état qu'un CUT avec PGM = PVW ; le TAKE suivant est alors un no-op sur
     le fond, comme avant). Aucun échange implicite des bus.
     Rend True si une partie fond a été modifiée (sinon le bus seul change, à l'appelant)."""
+    state = _M()        # the M/E addressed (0.23.75) — M/E 1 = the global state
     for name in ("transition", "manual_mix"):
         me = state[name]
         if me is None or not me.get("bgd"):
@@ -2440,17 +2941,27 @@ def _state_signature():
                tuple(sorted(state["key_autos"])), state["manual_mix"] is None,
                # DSK (0.23.52) : à l'antenne et liés — un CUT de DSK au pupitre est poussé
                tuple((bool(d.get("active")), bool(d.get("tie"))) for d in state["dsks"]))
+        # M/E 2..4 (0.23.75) : même relevé, à la suite (absent à 1 M/E : signature inchangée)
+        mes_sig = tuple((M["pgm"], M["pvw"], M["transition"] is None,
+                         tuple(bool(k.get("active")) for k in M["keyers"]),
+                         tuple(sorted(M["key_autos"])), M["manual_mix"] is None, bool(M["linked"]))
+                        for M in state["mes"])
     t = _tally_now
     # Sources non synchrones (0.23.57) : la liste ne change qu'à une transition → une poussée.
+    extra = (mes_sig, repr(sorted((t.get("mes") or dict()).items()))) if mes_sig else ()
     return sig + ((tuple(t.get("pgm") or ()), tuple(t.get("clean") or ()), tuple(t.get("pvw") or ())),
-                  tuple(_unsync_now), tuple(_dead_inputs_pub()))
+                  tuple(_unsync_now), tuple(_dead_inputs_pub())) + extra
 
 
 def _sig_motion(sig):
     """(opération en cours, opération MINUTÉE) d'une signature : AUTO / T-bar / AUTO de keyer ;
     minutée = AUTO ou AUTO de keyer (le temps écoulé avance sans requête)."""
     timed = (not sig[2]) or bool(sig[4])
-    return timed or (not sig[5]), timed
+    manual = not sig[5]
+    for m in (sig[10] if len(sig) > 10 else ()):     # M/E 2..4 (0.23.75)
+        timed = timed or (not m[2]) or bool(m[4])
+        manual = manual or (not m[5])
+    return timed or manual, timed
 
 
 # Les routes historiques restent traitées UNE PAR UNE (elles l'étaient par un HTTPServer
@@ -2519,7 +3030,82 @@ def _dsk_route(path, body):
     return (j if 0 <= j < N_DSK else None), act
 
 
+def _me_one(v):
+    """One M/E number as given (1, "2", "me2") -> 1..N_MES, or None."""
+    if isinstance(v, bool):
+        return None
+    s_ = str(v).strip().lower()
+    if s_.startswith("me"):
+        s_ = s_[2:].strip("/ ")
+    try:
+        k = int(s_)
+    except (TypeError, ValueError):
+        return None
+    return k if 1 <= k <= N_MES else None
+
+
+def _me_of_body(body, allow_list=False):
+    """M/E addressed by a request (`me`, 1 when absent — every caller from before 0.23.75 keeps
+    addressing M/E 1), or None if unknown. `allow_list` (/take): a list = a grouped take."""
+    v = body.get("me") if isinstance(body, dict) else None
+    if v is None or v == "":
+        return 1
+    if isinstance(v, list):
+        if not allow_list or not v:
+            return None
+        ks = [_me_one(x) for x in v]
+        return None if None in ks else sorted(set(ks))
+    return _me_one(v)
+
+
+def _take_group(me):
+    """M/Es fired by a /take: an explicit list; else the M/E addressed, with every other LINKED
+    M/E when it is linked itself."""
+    if isinstance(me, list):
+        return me
+    if N_MES > 1:
+        with state_lock:
+            if _me_state(me)["linked"]:
+                return [k for k in range(1, N_MES + 1) if _me_state(k)["linked"]]
+    return [me]
+
+
+def _take_apply(M, duration, snap, t0):
+    """The take of ONE M/E inside a linked take (appelant sous state_lock, dans _me_ctx) — the
+    same rules as POST /take: next_targets, keyers (and DSKs tied, on M/E 1), CUT when duration
+    is 0. Every M/E of the group gets the same start instant `t0`. False = nothing to take."""
+    targets = M["next_targets"]
+    bgd_part = None
+    if targets["bgd"]:
+        fr = M["pgm"]; to = M["pvw"]
+        if fr != to:
+            bgd_part = dict(from_idx=fr, to_idx=to, flip_to_pvw=fr)
+    kparts = dict((i, _keyer_part(i)) for i in _targeted_keyers())
+    if bgd_part is None and not kparts:
+        return False
+    M["manual_mix"] = None
+    for i in kparts:
+        M["key_autos"].pop(i, None)
+    if duration <= 0:
+        if bgd_part:
+            M["pgm"] = bgd_part["to_idx"]
+            M["pvw"] = bgd_part["flip_to_pvw"]
+        for i, kp in kparts.items():
+            _layer(i)["active"] = kp["to_active"]
+        M["transition"] = None
+    else:
+        M["transition"] = dict(start=t0, duration_ms=duration, bgd=bgd_part, keyers=kparts,
+                               preset=(snap if snap is not None else _snapshot_preset()))
+    return True
+
+
 def _overlay_apply(body, url_key, en_key):
+    """Habillage = DSK 1 : toujours sur la M/E 1, quel que soit le `me` du corps (0.23.75)."""
+    with _me_ctx(1):
+        return _overlay_apply_me1(body, url_key, en_key)
+
+
+def _overlay_apply_me1(body, url_key, en_key):
     """/overlay et /config overlay_* (0.23.52) : l'habillage historique est le DSK 1. L'URL va à
     sa page (limite des couches web comprise), `enabled` est son ON AIR (coupe sèche, mouvement en
     cours annulé). Sans DSK (n_dsk = 0) : 409, rien n'est appliqué. Rend (code, réponse)."""
@@ -2542,6 +3128,22 @@ def _overlay_apply(body, url_key, en_key):
 
 
 def _web_lenient(layer, trial):
+    """Collage / rappel (0.23.75 : + ré-entrées) — cf. _web_lenient_page et _loop_lenient."""
+    return _web_lenient_page(layer, trial) + _loop_lenient(_M(), layer, trial)
+
+
+def _loop_lenient(M, layer, trial):
+    """Collage / rappel (0.23.75) : un fill ou un key qui fermerait une boucle de ré-entrée n'est
+    PAS posé — les deux entrées gardent leur valeur et sont nommées écartées (appelant sous
+    state_lock)."""
+    if _me_would_loop(M, [trial.get("input"), trial.get("key_input")]):
+        trial["input"] = layer.get("input")
+        trial["key_input"] = layer.get("key_input")
+        return ["input", "key_input"]
+    return []
+
+
+def _web_lenient_page(layer, trial):
     """Collage / rappel (réglages appliqués champ par champ) : une page qui dépasserait la limite
     n'est PAS posée — type et URL gardent leur valeur, et les deux champs sont nommés écartés."""
     if _web_refusal(layer, trial):
@@ -2553,7 +3155,13 @@ def _web_lenient(layer, trial):
 
 def _web_refusal(layer, trial):
     """Réponse 409 si appliquer `trial` à `layer` dépasserait la limite de couches web, sinon None.
-    Appelant sous state_lock."""
+    Appelant sous state_lock. La limite est celle du MÉLANGEUR : les couches web des autres M/E
+    comptent (0.23.75)."""
+    others = _web_others()
+    if others and _is_web_layer(trial) and not _is_web_layer(layer) \
+            and others + _web_count(_layers(), skip=layer) + 1 > WEB_LAYERS_MAX:
+        return {{"error": "web_limit", "code": "web_limit", "params": {{"max": WEB_LAYERS_MAX}},
+                "message": "web layers limit reached (%d)" % WEB_LAYERS_MAX}}
     if _is_web_layer(trial) and not _is_web_layer(layer) \
             and _web_count(_layers(), skip=layer) + 1 > WEB_LAYERS_MAX:
         return {{"error": "web_limit", "code": "web_limit", "params": {{"max": WEB_LAYERS_MAX}},
@@ -2603,7 +3211,7 @@ class ControlHandler(BaseHTTPRequestHandler):
             items.extend(d for d in body["outputs"] if isinstance(d, dict))
         if "output" in body:
             one = dict(id=body.get("output"))
-            for f in ("tally", "layers", "layer", "on", "name"):
+            for f in ("tally", "layers", "layer", "on", "name", "me"):
                 if f in body:
                     one[f] = body[f]
             items.append(one)
@@ -2632,15 +3240,25 @@ class ControlHandler(BaseHTTPRequestHandler):
                         ops.append(("name", o, nm))
                 if "tally" in d:
                     ops.append(("tally", o, _as_bool(d["tally"])))
+                if "me" in d and _me_of_output(d) != o.get("me", 1):
+                    self._reply(409, {{"error": "changer la M/E d'une sortie demande un redéploiement",
+                                      "code": "redeploy_required"}}); return
+                ome = o.get("me", 1)
+                if ome != 1 and any(str(x or "").strip().lower()[:1] == "d"
+                                    for x in (d.get("layers") if isinstance(d.get("layers"), list) else [])
+                                    + ([d.get("layer")] if "layer" in d else [])):
+                    # DSK sur une sortie d'une autre M/E (0.23.75) : refusé, les DSK suivent la M/E 1
+                    self._reply(409, {{"error": "les DSK ne vont que sur les sorties de la M/E 1",
+                                      "code": "dsk_me1_only", "params": {{"me": ome}}}}); return
                 if "layers" in d:
                     if not isinstance(d["layers"], list):
                         bad.append("layers"); continue
-                    lis = [_layer_of_key(x) for x in d["layers"]]
+                    lis = [_me_layer_of_key(x, ome) for x in d["layers"]]
                     if any(li is None for li in lis):
                         bad.append("layers"); continue
                     ops.append(("layers", o, set(lis)))
                 if "layer" in d:
-                    li = _layer_of_key(d.get("layer"))
+                    li = _me_layer_of_key(d.get("layer"), ome)
                     if li is None:
                         bad.append("layer"); continue
                     ops.append(("layer", o, (li, _as_bool(d.get("on", True)))))
@@ -2656,7 +3274,7 @@ class ControlHandler(BaseHTTPRequestHandler):
                         pb = int(v)
                     except (TypeError, ValueError):
                         pb = None
-                    if pb is None or _output(pb) is None:
+                    if pb is None or _output(pb) is None or _output(pb).get("me", 1) != 1:
                         bad.append("pvw_base")
             if bad:
                 self._reply(400, {{"error": "valeur refusée : " + ", ".join(bad), "rejected": bad}}); return
@@ -2666,7 +3284,7 @@ class ControlHandler(BaseHTTPRequestHandler):
                 elif kind == "tally":
                     o["tally"] = v
                 elif kind == "layers":
-                    for li in range(N_LAYERS):
+                    for li in (range(N_LAYERS) if o.get("me", 1) == 1 else range(ME_N_KEYERS[o["me"] - 1])):
                         _out_set(o, li, li in v)
                 else:
                     _out_set(o, v[0], v[1])
@@ -2805,9 +3423,12 @@ class ControlHandler(BaseHTTPRequestHandler):
                 refus = _web_refusal(d, trial)
                 if refus:
                     self._reply(409, refus); return
+                cyc = _me_would_loop(state, [trial["input"], trial["key_input"]])
+                if cyc:                     # DSK fill/key = M/E 1 (ou une M/E qui la lit) : boucle (0.23.75)
+                    self._reply(409, _me_loop_refusal(cyc)); return
                 trial["clean"] = False
                 d.update(trial)
-                out = dict((f, d[f]) for f in _KEYER_PERSIST if f != "clean")
+                out = _pub_srcs(dict((f, d[f]) for f in _KEYER_PERSIST if f != "clean"))
                 out["mask"] = dict(d["mask"])
             if "auto_dir" in patch:
                 _wipe_prefetch(dict(direction=out["auto_dir"]))
@@ -2909,6 +3530,17 @@ class ControlHandler(BaseHTTPRequestHandler):
                 d["dsks"] = _dsks_doc()
                 # Sorties (0.23.53) : couches, tally, base du PVW — relu par _outputs_init.
                 d["outputs"] = _outputs_doc()
+                # M/E (0.23.75) : M/E 1 = son LIÉ ; M/E k = keyers, préréglage, LIÉ, durée de l'AUTO —
+                # même document, relu par _me_saved. Absent d'un mélangeur à 1 M/E (document inchangé).
+                if N_MES > 1:
+                    d["mes"] = [dict(linked=bool(state["linked"]))]
+                    for _k in range(2, N_MES + 1):
+                        with _me_ctx(_k) as _Mk:
+                            d["mes"].append(dict(keyers=_keyers_doc(), linked=bool(_Mk["linked"]),
+                                                 dissolve_ms=int(_Mk["default_dissolve_ms"]),
+                                                 preset=dict(mode=_Mk["preset"]["mode"],
+                                                             wipe=dict(_Mk["preset"]["wipe"]),
+                                                             composite=_Mk["preset"].get("composite"))))
             self._reply(200, d)
         elif self.path == "/wipe/composites":
             # Liste vivante des volets composés (options_endpoint des macros) + leur définition.
@@ -2955,17 +3587,97 @@ class ControlHandler(BaseHTTPRequestHandler):
         if self.path == "/outputs":
             self._outputs_post(body)
             return
+        if self.path == "/me/linked":
+            self._me_linked_post(body)
+            return
+        # M/E addressed (0.23.75): `me` 1..N_MES, 1 when absent — existing callers are unchanged.
+        me = _me_of_body(body, allow_list=(self.path == "/take"))
+        if me is None:
+            self._reply(400, {{"error": "me hors plage (1..%d)" % N_MES, "code": "me_range",
+                              "params": {{"max": N_MES}}}}); return
+        if self.path == "/take":
+            group = _take_group(me)
+            if len(group) > 1:
+                self._take_linked(group, body)
+                return
+            me = group[0]
+        with _me_ctx(me):
+            self._do_POST_routes(body)
+
+    def _me_linked_post(self, body):
+        """POST /me/linked {{me, linked}} (0.23.75) — LINKED flag of an M/E (bascule sans `linked`) :
+        CUT / AUTO on a linked M/E fires every linked M/E on the same frame. Persisted."""
+        me = _me_of_body(body)
+        if me is None:
+            self._reply(400, {{"error": "me hors plage (1..%d)" % N_MES, "code": "me_range",
+                              "params": {{"max": N_MES}}}}); return
+        with state_lock:
+            M = _me_state(me)
+            key = "linked" if "linked" in body else ("on" if "on" in body else None)
+            M["linked"] = _as_bool(body.get(key)) if key else not M["linked"]
+            on = M["linked"]
+            linked = [k for k in range(1, N_MES + 1) if _me_state(k)["linked"]]
+        log("mixer: M/E %d linked=%s (linked: %s)" % (me, on, ",".join(map(str, linked)) or "none"), "info")
+        self._reply(200, {{"ok": True, "me": me, "linked": on, "linked_mes": linked}})
+
+    def _take_linked(self, group, body):
+        """LINKED TAKE (0.23.75): CUT / AUTO of several M/Es STARTED TOGETHER — one lock, one start
+        instant, so the video loop latches every one of them on the same frame index. Each AUTO
+        keeps its OWN duration: `duration_ms` of the body applies to the M/E addressed (`me`, a
+        number) — 0 is a CUT for all — the others take their default AUTO duration."""
+        raw = body.get("duration_ms")
+        explicit = isinstance(body.get("me"), list)     # `me: [1, 2]`: the body's duration for all
+        first = None if explicit else _me_of_body(body)
+        durs = dict()
+        try:
+            for k in group:
+                if raw is not None and (int(raw) <= 0 or explicit or k == first):
+                    durs[k] = max(0, int(raw))
+                else:
+                    durs[k] = max(0, int(_me_state(k)["default_dissolve_ms"]))
+        except Exception:
+            self._reply(400, {{"error": "duration_ms invalide"}}); return
+        snaps = dict()
+        for k in group:                 # wipe fields awaited OUTSIDE the lock, as a single take does
+            if durs[k] > 0:
+                with _me_ctx(k), state_lock:
+                    M = _M()
+                    snap = _snapshot_preset() if (M["next_targets"]["bgd"] and M["pgm"] != M["pvw"]) else None
+                if snap is not None:
+                    snaps[k] = _await_wipe_fields(snap)
+        done = []
+        with state_lock:
+            t0 = time.time()
+            for k in group:
+                with _me_ctx(k):
+                    if _take_apply(_M(), durs[k], snaps.get(k), t0):
+                        done.append(k)
+        log("mixer: linked take on M/E %s (%s)" % (",".join(map(str, group)),
+                                                  ", ".join("%d:%dms" % (k, durs[k]) for k in group)), "info")
+        self._reply(200, {{"ok": True, "mes": group, "taken": done,
+                          "durations_ms": dict((str(k), durs[k]) for k in group)}})
+
+    def _do_POST_routes(self, body):
+        # The M/E addressed (0.23.75): M/E 1 = the global state; M/E k reads and writes its own M/E
+        # keys and forwards every other key to the global state (cf. _MeState).
+        state = _M()
+        N_KEYERS = len(state["keyers"])     # keyers of THIS M/E (M/E 1: the deployed n_keyers)
         if self.path == "/pgm":
             # Hard cut direct vers l'entrée demandée
             try: target = int(body.get("input"))
             except Exception:
-                self._reply(400, {{"error": "input requis"}}); return
-            if not (0 <= target < N_INPUTS):
+                target = _parse_src(body.get("input"))      # programme d'une M/E, "me<k>" (0.23.75)
+                if target is None:
+                    self._reply(400, {{"error": "input requis"}}); return
+            if not (0 <= target < N_INPUTS) and _parse_src(target) is None:
                 self._reply(400, {{"error": "input hors plage"}}); return
             # BUS CHAUDS (0.23.42, 2026-10-29) : pendant une transition, la coupe remplace la
             # source SORTANTE et la transition CONTINUE (cf. _hot_bus) ; une transition de keyers
             # seuls continue aussi, le fond est coupé dessous. Hors transition : coupe sèche.
             with state_lock:
+                cyc = _me_would_loop(state, [target])
+                if cyc:                     # ré-entrée qui fermerait une boucle : REFUSÉE, rien n'est appliqué
+                    self._reply(409, _me_loop_refusal(cyc)); return
                 _hot_bus("pgm", target)
                 state["pgm"] = target
             self._reply(200, {{"ok": True}})
@@ -3058,12 +3770,17 @@ class ControlHandler(BaseHTTPRequestHandler):
         elif self.path == "/pvw":
             try: target = int(body.get("input"))
             except Exception:
-                self._reply(400, {{"error": "input requis"}}); return
-            if not (0 <= target < N_INPUTS):
+                target = _parse_src(body.get("input"))      # programme d'une M/E, "me<k>" (0.23.75)
+                if target is None:
+                    self._reply(400, {{"error": "input requis"}}); return
+            if not (0 <= target < N_INPUTS) and _parse_src(target) is None:
                 self._reply(400, {{"error": "input hors plage"}}); return
             # BUS CHAUDS (0.23.42, 2026-10-29) : pendant une transition du fond, remplace la source
             # ENTRANTE, transition continue (cf. _hot_bus).
             with state_lock:
+                cyc = _me_would_loop(state, [target])
+                if cyc:
+                    self._reply(409, _me_loop_refusal(cyc)); return
                 _hot_bus("pvw", target)
                 state["pvw"] = target
             self._reply(200, {{"ok": True}})
@@ -3282,8 +3999,11 @@ class ControlHandler(BaseHTTPRequestHandler):
                 refus = _web_refusal(k, trial)      # couche web au-delà de la limite (0.23.52)
                 if refus:
                     self._reply(409, refus); return
+                cyc = _me_would_loop(state, [trial["input"], trial["key_input"]])
+                if cyc:                             # fill/key = une M/E qui boucle (0.23.75)
+                    self._reply(409, _me_loop_refusal(cyc)); return
                 k.update(trial)
-                doc = dict((f, k[f]) for f in _KEYER_PERSIST)
+                doc = _pub_srcs(dict((f, k[f]) for f in _KEYER_PERSIST))
                 doc["mask"] = dict(k["mask"])
             if "auto_dir" in patch:
                 _wipe_prefetch(dict(direction=doc["auto_dir"]))     # champ prêt pour l'AUTO
@@ -3393,6 +4113,13 @@ class ControlHandler(BaseHTTPRequestHandler):
                 for k in _layers():
                     if k.get("pattern_composite") == name:
                         k["pattern_composite"] = ""
+                for _k in range(1, N_MES + 1):     # every M/E (0.23.75): nothing points to a gone name
+                    _Mk = _me_state(_k)
+                    if _Mk["preset"].get("composite") == name:
+                        _Mk["preset"]["composite"] = None
+                    for k in _Mk["keyers"] + (_Mk["dsks"] if _Mk is _me_state(1) else []):
+                        if k.get("pattern_composite") == name:
+                            k["pattern_composite"] = ""
                 names = sorted(state["wipe_composites"])
             log("mixer: wipe composite %r deleted" % name, "info")
             self._reply(200, {{"ok": True, "names": names}})
@@ -3649,6 +4376,9 @@ def overlay_loop():
             # Une page est chargée dès qu'une URL est définie sur une couche web, à l'antenne ou
             # non : l'aperçu reste vivant hors antenne (règle de l'habillage d'avant 0.23.52).
             want = dict((i, k["url"]) for i, k in enumerate(_layers()) if _is_web_layer(k))
+            for _Mk in state["mes"]:        # web keyers of M/E 2..4 (0.23.75), cf. _web_id
+                want.update((100 * _Mk["n"] + i, k["url"]) for i, k in enumerate(_Mk["keyers"])
+                            if _is_web_layer(k))
         # Pages retirées ou URL changée : onglet fermé, image oubliée (rien de périmé n'est composé).
         for i in list(pages):
             if want.get(i) != pages[i][1]:
@@ -4051,10 +4781,14 @@ LT_WINDOW_S = 60
 _LT_N = max(1, LT_WINDOW_S * FPS)
 _LT_SECTIONS = ("chroma", "cut", "pattern", "dve", "masks", "wipe", "kwipe", "blend")
 _LT_COLS = ("elapsed", "cpu", "wait", "lost", "runq", "wake", "native") + _LT_SECTIONS
+# Per-M/E section (0.23.75, 2 M/Es or more): wall time of each M/E's band work on the PGM loop
+# (its background, layers and copies, kernels included, input waits excluded) — `mes_ms`.
+_LT_ME = tuple("me%d" % k for k in range(1, N_MES + 1)) if N_MES > 1 else ()
+_LT_COLS = _LT_COLS + _LT_ME
 _LT_TID = threading.main_thread().ident     # la boucle vidéo tourne sur le fil principal
 _lt_ring = np.zeros((len(_LT_COLS), _LT_N), dtype=np.float32)
 _lt_pos = [0, 0]                            # prochaine case, trames enregistrées depuis le départ
-_lt_acc = dict((k, 0) for k in ("wait", "native", "wake") + _LT_SECTIONS)
+_lt_acc = dict((k, 0) for k in ("wait", "native", "wake") + _LT_SECTIONS + _LT_ME)
 _lt_stack = []                              # sections ouvertes : [début ns, ns des enfants]
 _lt_over = [0, 0]                           # trames dont elapsed > période ; créneaux sautés
 # DEADLINE WITNESS (P1, 2026-11-23): the common block read by the orchestrator. A PGM frame is
@@ -4173,6 +4907,7 @@ def _lt_end(t):
     el = w1 - t[0]; cpu = c1 - t[1]; wt = _lt_acc["wait"]
     rq = (q1 - t[2]) if (q1 is not None and t[2] is not None) else 0
     row = [el, cpu, wt, el - cpu - wt, rq, _lt_acc["wake"], _lt_acc["native"]] + [_lt_acc[s] for s in _LT_SECTIONS]
+    row += [_lt_acc[s] for s in _LT_ME]
     i = _lt_pos[0]
     _lt_ring[:, i] = [v / 1e6 for v in row]
     _lt_pos[0] = (i + 1) % _LT_N
@@ -4215,6 +4950,7 @@ def _lt_report(force=False):
         runq_source=("schedstat" if _LT_SCHED_FD is not None else None),
         ms=dict((c, _lt_pct(cols[c])) for c in _LT_COLS[:7]),
         sections_ms=dict((s, _lt_pct(cols[s])) for s in _LT_SECTIONS),
+        **(dict(mes_ms=dict((s, _lt_pct(cols[s])) for s in _LT_ME)) if _LT_ME else dict()),
         overruns_window=int(np.count_nonzero(cols["elapsed"] > 1000.0 / FPS)),
         overruns=int(_lt_over[0]), skipped_slots=int(_lt_over[1]),
         threads=_mvk_teams(),
@@ -6091,6 +6827,15 @@ def _whole_layer_src(ks, ka, g, ts_in_per_slot):
             if g is None:
                 return None
         return F, KK, g
+    ki_ = int(ks.get("key_input", fi))
+    if _is_me_src(fi) or (ks.get("type") == "linear" and _is_me_src(ki_)):
+        # Ré-entrée (0.23.75) : fill et/ou key = le programme d'une M/E, composé juste avant.
+        f = _read_whole(fi)[0]
+        k = (_read_whole(ki_)[0] if ki_ != fi else f) if ks.get("type") == "linear" else f
+        if not f or not k:
+            return None
+        F = _planes_of(f)
+        return F, (F if k is f else _planes_of(k)), g
     if ks.get("type") == "linear":
         rf = ensure_input(fi)
         rk = ensure_input(int(ks.get("key_input", fi)))
@@ -6365,6 +7110,17 @@ def _pvw_frame(job):
     état futur, sans habillage (cf. _pvw_future) — exactement les opérations que la boucle unique
     faisait avant 0.23.40, sur des copies de l'état des entrées. `light` : sans les keyers."""
     global _pvw_skips, _pvw_dbg
+    parts = job.get("parts")
+    if parts is not None:
+        # Several PVWs (0.23.75, one per M/E that publishes one), one after the other. A PVW that
+        # shows an M/E program (re-entry) waits for the PGM frame to be complete first: the M/E
+        # programs are composed by the PGM loop, band by band, into buffers it owns.
+        ev = job.get("vwait")
+        if ev is not None and not ev.wait(2.0 / FPS):
+            _pvw_stats["me_wait_timeouts"] = _pvw_stats.get("me_wait_timeouts", 0) + 1
+        for p in parts:
+            _pvw_frame(dict(job, parts=None, vwait=None, V=p["V"], kls=p["kls"], w=p["w"]))
+        return
     V = job["V"]
     kls_pv = job["kls"]
     if job["light"]:
@@ -6379,7 +7135,7 @@ def _pvw_frame(job):
     dbg = [job["n_in"], -1, 0, 0, 0]
     t_start = time.monotonic()
     wait_ns = 0
-    w = out_pvw
+    w = job.get("w") or out_pvw
     _i, gi_v, vw_v = w.open_grain(index=job["idx"])
     pv_y = vw_v[:Y_SIZE].view(_NP_DT).reshape(HEIGHT, WIDTH)
     pv_u = vw_v[Y_SIZE:Y_SIZE + UV_SIZE].view(_NP_DT).reshape(UV_H, UV_W)
@@ -6739,6 +7495,628 @@ def _slice_frame(grid, _unused, bgd_active, bgd_alpha, bgd_from_idx, bgd_to_idx,
     return wait_ns, late
 
 
+# ═══ SEVERAL M/Es: LATCH, PLAN, COMPOSITION (0.23.75) ═══════════════════════════════════════
+# One mixer, 2 to 4 M/Es, ONE loop: at the frame latch every M/E is frozen under the same lock
+# (a linked take therefore starts on the same frame everywhere); the frame then composes, band
+# by band, the M/Es in COMPUTE ORDER — a re-entered M/E (its program read as a source by another)
+# is composed first into a buffer of its own, and its band is read right after, still in cache:
+# no MXL round trip inside the mixer, no frame of latency.
+# EXCEPTION — LOOKAHEAD: a keyer that reads a re-entered M/E with a geometry that needs source
+# rows BELOW the band being composed (a DVE smaller than full frame or moved down, a key moved)
+# cannot wait for them inside the same band loop. The re-entered M/E (and what it reads) is then
+# composed for the WHOLE frame first, in an earlier STAGE of the same frame: same frame, no extra
+# latency, only the cache benefit is lost on that path. Stage of an M/E = the longest chain of
+# such lookahead edges below it (cf. _me_frame_plan).
+# The 1-M/E mixer never comes here: _slice_frame and the whole-frame path are unchanged.
+_me_loop_warned = [False]
+_me_order_last = [None]
+
+
+def _me_bgd_of(pgm, manual, trans, manual_preset, trans_preset, now=None):
+    """Background of an M/E for the frame (the loop's « Couche BGD » rules, M/E 1 included)."""
+    now = time.time() if now is None else now
+    d = dict(active=False, alpha=0.0, from_idx=pgm, to_idx=pgm, preset=None)
+    if manual is not None and manual.get("bgd"):
+        d.update(active=True, alpha=max(0.0, min(1.0, manual["alpha"])),
+                 from_idx=manual["bgd"]["from_idx"], to_idx=manual["bgd"]["to_idx"], preset=manual_preset)
+    elif trans is not None and trans.get("bgd"):
+        d.update(active=True, alpha=max(0.0, min(1.0, (now - trans["start"]) * 1000.0 / trans["duration_ms"])),
+                 from_idx=trans["bgd"]["from_idx"], to_idx=trans["bgd"]["to_idx"], preset=trans_preset)
+    return d
+
+
+def _me_latch(k):
+    """Frame latch of M/E k >= 2 (appelant sous state_lock, dans le même verrou que la M/E 1) —
+    the very steps of the loop for M/E 1: end of a finished transition, end of keyer AUTOs,
+    keyers frozen with their alpha, future state for the PVW, live wipe softness."""
+    with _me_ctx(k) as M:
+        trans = M["transition"]
+        manual = M["manual_mix"]
+        if trans is not None:
+            elapsed_ms = (time.time() - trans["start"]) * 1000.0
+            if elapsed_ms >= trans["duration_ms"]:
+                if trans.get("bgd"):
+                    M["pgm"] = trans["bgd"]["to_idx"]
+                    M["pvw"] = trans["bgd"]["flip_to_pvw"]
+                    _nr_after(trans.get("preset"))     # N/R of this M/E
+                for _ki, _kp in (trans.get("keyers") or dict()).items():
+                    _layer(_ki)["active"] = _kp["to_active"]
+                M["transition"] = None
+                trans = None
+        _finish_keyer_autos()
+        pgm = M["pgm"]
+        pvw = M["pvw"]
+        keyers_now = _latch_keyers(manual, trans)
+        pvw_bgd, pvw_keyers = _pvw_future(pgm, pvw, manual, trans, keyers_now)    # its PVW, future state
+        manual_preset = _live_wipe_preset(manual.get("preset")) if manual is not None else None
+        trans_preset = _live_wipe_preset(trans.get("preset")) if trans is not None else None
+    L = _me_bgd_of(pgm, manual, trans, manual_preset, trans_preset)
+    L.update(k=k, pgm=pgm, pvw=pvw, keyers=keyers_now, pvw_bgd=pvw_bgd, pvw_keyers=pvw_keyers)
+    return L
+
+
+def _me_vis(L, kset, outs_k, mode):
+    """[(rank, latched layer)] visible for M/E L this frame: opacity > 0 and inside the frame,
+    and — `mode` "out": on one of its outputs `outs_k`; "src": that, or one of its OWN keyers (its
+    program is a re-entry source: BGD + every keyer, never a DSK); "all": any (its PVW)."""
+    nk = ME_N_KEYERS[L["k"] - 1]
+    res = []
+    for pos, ks in enumerate(kset or ()):
+        li = ks.get("_i", pos)
+        if mode != "all" and not (any(_out_has(o, li, ks) for o in outs_k) or (mode == "src" and li < nk)):
+            continue
+        if float(ks.get("alpha", 0.0)) <= 0.001 or _sl_keyer_geom(ks) is None:
+            continue
+        res.append((pos, ks))
+    return res
+
+
+def _me_lay_srcs(ks):
+    """Sources a latched layer reads (none for a web page)."""
+    if ks.get("type") == "web":
+        return []
+    r = [int(ks["input"])]
+    if ks.get("type") == "linear":
+        r.append(int(ks.get("key_input", ks["input"])))
+    return r
+
+
+def _me_frame_plan(Ls, outs):
+    """What the frame composes, from the latch: M/Es with an output or a PVW, plus every M/E
+    whose program they read (closure — a program read as a source holds all its keyers, which
+    may read further M/Es), the M/E → M/Es-read graph of the PROGRAM side, and the compute order
+    (dependencies first). PVW reads join the closure but not the order: a PVW is composed after
+    the frame (cf. _pvw_frame, `vwait`)."""
+    byk = dict((L["k"], L) for L in Ls)
+    outs_by = dict((k, [t for t, o in enumerate(outs) if o.get("me", 1) == k]) for k in byk)
+    pvw_on = dict((k, (HAS_PVW if k == 1 else bool(_me_state(k)["pvw_on"]))) for k in byk)
+    vs = lambda srcs: set(v - ME_SRC_BASE for v in srcs if _is_me_src(v) and (v - ME_SRC_BASE) in byk)   # noqa: E731
+    need = set()
+    active = set(k for k in byk if outs_by[k] or pvw_on[k])
+    while True:
+        vis = dict(); pv = dict(); dep = dict(); reads = set()
+        for k in sorted(active):
+            L = byk[k]
+            vis[k] = _me_vis(L, L["keyers"], [outs[t] for t in outs_by[k]], "src" if k in need else "out")
+            r = [L["from_idx"], L["to_idx"]] if L["active"] else [L["pgm"]]
+            for _p, ks in vis[k]:
+                r += _me_lay_srcs(ks)
+            dep[k] = vs(r)
+            pv[k] = _me_vis(L, L["pvw_keyers"], [], "all") if pvw_on[k] else []
+            rp = [L["pvw_bgd"]] if pvw_on[k] else []
+            for _p, ks in pv[k]:
+                rp += _me_lay_srcs(ks)
+            reads |= dep[k] | vs(rp)
+        if reads <= need:
+            break
+        need |= reads
+        active |= reads
+    order = _me_topo(dep, sorted(active, reverse=True))
+    if order is None:
+        # Never expected (a loop is refused at selection): compose anyway, a source read before it
+        # is composed shows its previous frame. Said once.
+        order = sorted(active, reverse=True)
+        if not _me_loop_warned[0]:
+            _me_loop_warned[0] = True
+            log("mixer: re-entry loop found at the frame latch (%r) — composed in a fixed order" % (dep,), "warning")
+    if order != _me_order_last[0]:
+        # The compute order follows the selections (re-derived at every latch): said when it changes.
+        log("mixer: M/E compute order -> %s (re-entered: %s)"
+            % (",".join(map(str, order)), ",".join(map(str, sorted(need))) or "none"), "info")
+        _me_order_last[0] = order
+    return dict(byk=byk, outs_by=outs_by, pvw_on=pvw_on, need=need, active=active, order=order,
+                dep=dep, vis=vis, pv=pv)
+
+
+def _tally_multi(Ls, outs, plan=None):
+    """TALLY with several M/Es (0.23.75): the same rules as _tally_inputs, re-entries UNROLLED —
+    an M/E program seen on an output stands for the inputs visible in it, recursively. `outputs`
+    per output, `pgm` = union of the outputs counting for the tally, `clean` = output 1, `pvw` =
+    M/E 1's PVW; `mes` per M/E: its program, its PVW, ON AIR (visible on a tally output, directly
+    or through a re-entry) and through which M/Es (`via`)."""
+    plan = plan or _me_frame_plan(Ls, outs)
+    byk = plan["byk"]
+
+    def vis(stack, out):
+        for ks in stack or ():
+            if ks.get("type") == "web":
+                continue
+            if _sl_keyer_geom(ks) is not None and float(ks.get("alpha", 0.0)) > 0.001:
+                out.add(int(ks["input"]))
+                if ks.get("key_input") is not None and ks.get("type") == "linear":
+                    out.add(int(ks["key_input"]))
+
+    def bgd(L):
+        on = set()
+        if L["active"]:
+            if L["alpha"] < 1.0:
+                on.add(int(L["from_idx"]))
+            if L["alpha"] > 0.0:
+                on.add(int(L["to_idx"]))
+        else:
+            on.add(int(L["pgm"]))
+        return on
+    prog = dict()
+    for k, L in byk.items():
+        nk = ME_N_KEYERS[k - 1]
+        s_ = bgd(L)
+        vis([ks for pos, ks in enumerate(L["keyers"]) if ks.get("_i", pos) < nk], s_)
+        prog[k] = s_
+
+    def unroll(raw, via, seen):
+        out = set()
+        for v in raw:
+            if _is_me_src(v):
+                k = v - ME_SRC_BASE
+                if k in seen or k not in prog:
+                    continue
+                via.add(k)
+                out |= unroll(prog[k], via, seen + (k,))
+            else:
+                out.add(v)
+        return out
+    per = dict()
+    union = set()
+    on_air = set()
+    for o in outs:
+        me = o.get("me", 1)
+        L = byk.get(me)
+        if L is None:
+            continue
+        s_ = bgd(L)
+        vis([ks for pos, ks in enumerate(L["keyers"]) if _out_has(o, ks.get("_i", pos), ks)], s_)
+        via = set()
+        u = unroll(s_, via, (me,))
+        per[str(o["id"])] = sorted(u)
+        if o["tally"]:
+            union |= u
+            on_air |= via
+            on_air.add(me)
+    mes = dict()
+    for k, L in byk.items():
+        pv = set([int(L["pvw_bgd"])])
+        vis(L["pvw_keyers"], pv)
+        mes[str(k)] = dict(pgm=sorted(unroll(prog[k], set(), (k,))), pvw=sorted(unroll(pv, set(), (k,))),
+                           on_air=k in on_air,
+                           via=sorted(p for p in on_air if p != k and (ME_SRC_BASE + k) in prog.get(p, ())))
+    L1 = byk[1]
+    pv1 = set([int(L1["pvw_bgd"])])
+    vis(L1["pvw_keyers"], pv1)
+    return dict(pgm=sorted(union), clean=per.get(str(OUTPUT_ID_CLEAN), []),
+                pvw=sorted(unroll(pv1, set(), (1,))), outputs=per, mes=mes)
+
+
+_me_scr = dict()            # (M/E, frame mod 3) -> planes of its program (re-entry source)
+_me_frame_n = [0]
+_me_stats = dict(frames=0, staged=0, stages_max=0)
+
+
+def _me_scratch(k):
+    """Planes of M/E k's program for THIS frame — three buffers in turn, so that a PVW still
+    reading the previous frame's program (fil PVW) is never written under its feet."""
+    key = (k, _me_frame_n[0] % 3)
+    p = _me_scr.get(key)
+    if p is None:
+        p = _me_scr[key] = (np.empty((HEIGHT, WIDTH), _NP_DT), np.empty((UV_H, UV_W), _NP_DT),
+                            np.empty((UV_H, UV_W), _NP_DT))
+    return p
+
+
+def _me_vsrc(planes):
+    """An M/E program as a source of the band composition: complete, never waited for, never
+    late (the compute order guarantees its band is there before it is read)."""
+    y, u, v = planes
+    return dict(slot=None, r=None, fi=None, total=1, valid=1, islh=HEIGHT, budget=0, late=False,
+                y=y, u=u, v=v)
+
+
+def _kl_need_row(kl, a, b):
+    """Last SOURCE row a keyer needs for the band [a, b) (cf. _sl_key_one), -1 if none."""
+    nr = _sl_keyer_need(kl["g"], a, b)
+    lut = kl["lut"]
+    if nr >= 0 and isinstance(lut, dict) and lut["kind"] == "chroma":
+        nr = (nr // _CH + 1) * _CH - 1
+    return nr
+
+
+def _kl_lookahead(kl):
+    """Does this keyer need, for some band, source rows below the end of that band? (then a
+    re-entered source must be composed whole before — cf. LOOKAHEAD above)."""
+    for b in range(SLICE_LINES, HEIGHT + 1, SLICE_LINES):
+        if _kl_need_row(kl, b - SLICE_LINES, b) > b - 1:
+            return True
+    return False
+
+
+def _me_kls(vis_list):
+    """Band-composition records of visible layers (the fields _slice_frame builds)."""
+    res = []
+    for pos, ks in vis_list:
+        li = ks.get("_i", pos)
+        ka = float(ks.get("alpha", 0.0))
+        g = _sl_keyer_geom(ks)
+        if g is None:
+            continue
+        lin_ = ks.get("type") == "linear"
+        web = ks.get("type") == "web"
+        lut = _key_lut(ks, ka)
+        if web and ks.get("_web") is not None and int(lut[0]) == 0:
+            g = _bbox_crop(g, ks["_web"].get("bbox"))
+            if g is None:
+                continue
+        res.append(dict(g=g, ka=ka, lut=lut, fill=(None if web else int(ks["input"])),
+                        key=(int(ks.get("key_input", ks["input"])) if lin_ else None),
+                        wm=ks.get("wmask"), li=li, k=ks, web=web, webp=(ks.get("_web") if web else None)))
+    return res
+
+
+def _slice_frame_multi(grid, Ls, outs, ts_in_per_slot, plan=None):
+    """MODE TRANCHE, 2 M/Es or more (0.23.75) — the frame of every M/E, composed and PUBLISHED
+    band by band, all outputs at the same index. Same contract as _slice_frame (bind of every
+    real input at « slot − its delay », a linear key at its fill's grain, hard frame budget,
+    repli on the last complete grain, black complement and final commit ALWAYS, PVW on its
+    thread); what is new: the M/Es in compute order inside each band, re-entered programs in
+    buffers of their own, lookahead stages (cf. SEVERAL M/Es above), time per M/E (loop_timing
+    `mes_ms`). Returns (wait_ns, late per slot)."""
+    global _sl_dbg, _stamp_last_out
+    t_frame0 = time.monotonic()
+    dbg = [0, -1, 0, 0, 0]
+    with state_lock:
+        _mode = state["latency_mode"]
+        _delays = state["delays"]
+    bind_deadl = time.monotonic() + 0.5 / FPS
+    _me_frame_n[0] += 1
+    plan = plan or _me_frame_plan(Ls, outs)
+    byk = plan["byk"]; outs_by = plan["outs_by"]; order = plan["order"]; need = plan["need"]
+    kls = dict((k, _me_kls(plan["vis"][k])) for k in order)
+    kls_pv = dict((k, _me_kls(plan["pv"][k])) for k in order if plan["pvw_on"][k] and ANY_PVW)
+    # ─ M/E programs read as sources: a buffer each, seen as an always-complete input.
+    scr = dict((k, _me_scratch(k)) for k in need)
+    vsrc = dict((ME_SRC_BASE + k, _me_vsrc(scr[k])) for k in need)
+    # ─ Real inputs: every M/E's background, layers and PVW, bound ONCE per frame (same rules).
+    slots = []
+    for k in order:
+        L = byk[k]
+        slots += ([L["from_idx"], L["to_idx"]] if L["active"] else [L["pgm"]])
+        slots += [kl["fill"] for kl in kls[k]]
+        if k in kls_pv:
+            slots.append(L["pvw_bgd"])
+            slots += [kl["fill"] for kl in kls_pv[k]]
+    srcs = dict()
+    for s in slots:
+        if s is None or _is_me_src(s) or s in srcs:
+            continue
+        _d = _read_delay(s, _mode, _delays)
+        _need = _lag_of(s)
+        _dl = time.monotonic() if (_need is not None and _need > _d) else bind_deadl
+        srcs[s] = _sl_bind(s, grid, grid - _d, _dl, ts_in_per_slot, dbg)
+
+    def SRC(s):
+        return vsrc.get(s) if _is_me_src(s) else srcs.get(s)
+    keysrcs = dict()
+    for kl in [x for k in order for x in kls[k]] + [x for k in kls_pv for x in kls_pv[k]]:
+        if kl["web"]:
+            kl["F"], kl["KK"] = _web_srcs(kl["webp"])    # web page frozen at the latch
+            continue
+        F = SRC(kl["fill"])
+        kl["F"] = F
+        if kl["key"] is None or F is None:
+            kl["KK"] = F
+            continue
+        if _is_me_src(kl["key"]) or F.get("fi") is None:
+            # The fill is an M/E program (no grain to pair with): the key is read like any input,
+            # at « slot − its delay » — or, itself an M/E program, as composed this frame.
+            ks_ = kl["key"]
+            if not _is_me_src(ks_) and ks_ not in srcs:
+                _d = _read_delay(ks_, _mode, _delays)
+                _need = _lag_of(ks_)
+                _dl = time.monotonic() if (_need is not None and _need > _d) else bind_deadl
+                srcs[ks_] = _sl_bind(ks_, grid, grid - _d, _dl, ts_in_per_slot, dbg)
+            kl["KK"] = SRC(ks_)
+            continue
+        _w8 = F["fi"]
+        hit = srcs.get(kl["key"])
+        if hit is not None and hit["fi"] == _w8:
+            kl["KK"] = hit
+            continue
+        ck = (kl["key"], _w8)
+        if ck not in keysrcs:
+            _need = _lag_of(kl["key"])
+            _dl = time.monotonic() if (_need is not None and _need > grid - _w8) else bind_deadl
+            keysrcs[ck] = _sl_bind(kl["key"], grid, _w8, _dl, ts_in_per_slot, dbg)
+        kl["KK"] = keysrcs[ck]
+    dbg[0] = (sum(1 for x in srcs.values() if x is not None)
+              + sum(1 for x in keysrcs.values() if x is not None))
+    # ─ Background of each M/E, decided ONCE (blend if both sides, else the one there, else black).
+    bgs = dict()
+    for k in order:
+        L = byk[k]
+        mode = (L["preset"].get("mode", "dissolve") if L["preset"] else "dissolve")
+        wm = None
+        if L["active"] and mode == "wipe":
+            wm = _preset_masks(L["alpha"], L["preset"], owner=("bgd" if k == 1 else ("bgd", k)))
+        if L["active"]:
+            A = SRC(L["from_idx"]); B = SRC(L["to_idx"])
+            bgs[k] = dict(A=A, B=B, blend=(A is not None and B is not None),
+                          S=(B if B is not None else A), mode=mode, wm=wm, alpha=L["alpha"])
+        else:
+            bgs[k] = dict(A=None, B=None, blend=False, S=SRC(L["pgm"]), mode=mode, wm=None, alpha=0.0)
+    # ─ Output index: the reference group's number (cf. _slice_frame), one for every output.
+    idx_out = grid - _ref_delay(_mode, _delays)
+    if _stamp_last_out - idx_out > CLOCK_JUMP_SLOTS:
+        _reopen_outputs()
+        _stamp["reanchored"] = _stamp.get("reanchored", 0) + 1
+        _stamp_last_out = -1
+    if idx_out <= _stamp_last_out:
+        _stamp["held"] += 1
+    else:
+        idx_out = out_pgm.next_index(src_index=idx_out)
+        _stamp["published"] += 1
+        _stamp_last_out = idx_out
+    ows = [_out_w(o) for o in outs]
+    ogr = [w_.open_grain(index=idx_out) for w_ in ows]
+    # ─ PVWs → PVW thread, now (copies of the input states; M/E programs: wait for the frame).
+    _cp = dict()
+
+    def _own(st):
+        if st is None:
+            return None
+        if st.get("r") is None and st.get("slot") is None:
+            return st                   # M/E program or web page: nothing the PVW could change
+        c = _cp.get(id(st))
+        if c is None:
+            c = _cp[id(st)] = dict(st)
+        return c
+    frame_done = threading.Event()
+    parts = []
+    reads_me = False
+    for k in sorted(kls_pv):
+        L = byk[k]
+        w_ = out_pvw if k == 1 else globals().get("out_pvw_me%d" % k)
+        if w_ is None:
+            continue
+        V = SRC(L["pvw_bgd"])
+        reads_me = reads_me or _is_me_src(L["pvw_bgd"]) or any(
+            _is_me_src(kl["fill"]) or _is_me_src(kl["key"]) for kl in kls_pv[k])
+        parts.append(dict(w=w_, V=_own(V), kls=[dict(kl, F=_own(kl["F"]), KK=_own(kl["KK"])) for kl in kls_pv[k]]))
+    pvw_job = dict(idx=idx_out, V=None, kls=[kl for p in parts for kl in p["kls"]], parts=parts,
+                   vwait=(frame_done if reads_me else None),
+                   deadl=time.monotonic() + 1.0 / FPS, t0=t_frame0, epoch=_pvw_epoch, n_in=dbg[0], light=False)
+    if parts and PVW_MODE == "thread":
+        _pvw_submit(pvw_job)       # the PVWs of every M/E that publishes one
+    delai_etage.observe(out_pgm, idx_out,
+                        [(q["r"], q["fi"]) for q in list(srcs.values()) + list(keysrcs.values())
+                         if q and q.get("r") is not None and q.get("fi") is not None],
+                        propage=True)
+
+    def _planes(vw):
+        return (vw[:Y_SIZE].view(_NP_DT).reshape(HEIGHT, WIDTH),
+                vw[Y_SIZE:Y_SIZE + UV_SIZE].view(_NP_DT).reshape(UV_H, UV_W),
+                vw[Y_SIZE + UV_SIZE:V_FRAME_SIZE].view(_NP_DT).reshape(UV_H, UV_W))
+    OP = [_planes(g_[2]) for g_ in ogr]
+    # ─ Per M/E: its targets (its outputs, then its program buffer if re-entered) and its plan.
+    tpl = dict(); plans = dict()
+    for k in order:
+        T = [OP[t] for t in outs_by[k]]
+        seqs = [[j for j, kl in enumerate(kls[k]) if _out_has(outs[t], kl["li"], kl["k"])] for t in outs_by[k]]
+        if k in need:
+            nk = ME_N_KEYERS[k - 1]
+            T.append(scr[k])
+            seqs.append([j for j, kl in enumerate(kls[k]) if kl["li"] < nk])
+        tpl[k] = T
+        plans[k] = _out_plan(seqs)
+    # ─ Stages (LOOKAHEAD): an M/E read by a keyer that needs rows below its band is composed
+    #   whole in an earlier stage of this same frame.
+    stage = dict()
+    for k in order:
+        s_ = 0
+        for d in plan["dep"].get(k, ()):
+            src_d = ME_SRC_BASE + d
+            la = any((kl["fill"] == src_d or kl["key"] == src_d) and _kl_lookahead(kl) for kl in kls[k])
+            s_ = max(s_, stage.get(d, 0) + (1 if la else 0))
+        stage[k] = s_
+    last = max(stage.values()) if stage else 0
+    _me_stats["frames"] += 1
+    if last:
+        _me_stats["staged"] += 1
+        _me_stats["stages_max"] = max(_me_stats["stages_max"], last)
+    deadl = time.monotonic() + 1.0 / FPS
+    wait_ns = 0
+    done = 0
+    n_coarse = n_fine = 0
+    t_first = None
+    me_ns = dict((k, 0) for k in order)
+
+    def me_band(k, a, b, ca, cb):
+        w = 0
+        T = tpl[k]
+        bg = bgs[k]
+        for op in plans[k]:
+            if op[0] == "key":
+                _py, _pu, _pv = T[op[2]]
+                w += _sl_key_one(kls[k][op[1]], _py, _pu, _pv, a, b, deadl, dbg)
+            elif op[0] == "copy":
+                (_sy, _su, _sv), (_py, _pu, _pv) = T[op[1]], T[op[2]]
+                _py[a:b] = _sy[a:b]; _pu[ca:cb] = _su[ca:cb]; _pv[ca:cb] = _sv[ca:cb]
+            else:
+                _py, _pu, _pv = T[op[1]]
+                if bg["blend"]:
+                    w += _sl_wait(bg["A"], b - 1, deadl, dbg)
+                    w += _sl_wait(bg["B"], b - 1, deadl, dbg)
+                    _sl_blend_band(_py, _pu, _pv, bg["A"], bg["B"], bg["alpha"], bg["mode"], bg["wm"], a, b)
+                elif bg["S"] is not None:
+                    S = bg["S"]
+                    w += _sl_wait(S, b - 1, deadl, dbg)
+                    _py[a:b] = S["y"][a:b]; _pu[ca:cb] = S["u"][ca:cb]; _pv[ca:cb] = S["v"][ca:cb]
+                else:
+                    _py[a:b] = _BLACK_Yi; _pu[ca:cb] = _NEUT_Ci; _pv[ca:cb] = _NEUT_Ci
+        return w
+    try:
+        for st_ in range(last + 1):
+            Ks = [k for k in order if stage[k] == st_]
+            final = st_ == last
+            need_st = []
+            for k in Ks:
+                bg = bgs[k]
+                need_st += ([bg["A"], bg["B"]] if bg["blend"] else [bg["S"]])
+                need_st += [kl["F"] for kl in kls[k]] + [kl["KK"] for kl in kls[k]]
+            full = False
+            k_ = 0
+            while k_ < _SL_NB:
+                full = full or (SLICE_GROUP > 1 and _sl_all_full(need_st))
+                n = min(SLICE_GROUP, _SL_NB - k_) if full else 1
+                a = k_ * SLICE_LINES; b = a + n * SLICE_LINES
+                ca = a // _CH; cb = b // _CH
+                for k in Ks:
+                    t0_ = time.perf_counter_ns()
+                    w = me_band(k, a, b, ca, cb)
+                    wait_ns += w
+                    me_ns[k] += time.perf_counter_ns() - t0_ - w
+                k_ += n
+                if final:
+                    done = b
+                    if n > 1: n_coarse += 1
+                    else: n_fine += 1
+                    if k_ < _SL_NB:
+                        for w_, g_ in zip(ows, ogr):
+                            w_.commit(g_[1], valid_slices=k_)
+                        if t_first is None:
+                            t_first = time.monotonic()
+    finally:
+        if done < HEIGHT:
+            cd = done // _CH
+            for _py, _pu2, _pv2 in OP:
+                _py[done:] = _BLACK_Yi; _pu2[cd:] = _NEUT_Ci; _pv2[cd:] = _NEUT_Ci
+        for _w, _g in zip(ows, ogr):
+            try: _w.commit(_g[1], valid_slices=None)
+            except Exception: pass
+        frame_done.set()
+        _vid_idle.set()
+        _t_end = time.monotonic()
+        _pgm_commit_ms.append((_t_end - t_frame0) * 1e3)
+        _pgm_first_ms.append(((t_first or _t_end) - t_frame0) * 1e3)    # first slice of the outputs
+        _sl_count_grouping("pgm", n_coarse, n_fine)     # final stage
+        if LT_ON and threading.get_ident() == _LT_TID:
+            for k, ns_ in me_ns.items():
+                _lt_acc["me%d" % k] += max(0, ns_)
+    if parts and PVW_MODE == "after":
+        _pvw_after(pvw_job)
+    late = dict()
+    with _pvw_cv:
+        pvw_late = set(_pvw_late_slots)
+        _pvw_late_slots.clear()
+    for s, st in list(srcs.items()) + [(ck[0], st) for ck, st in keysrcs.items()
+                                       if srcs.get(ck[0]) is None]:
+        if st is not None and s not in late:
+            _lt = bool(st["late"]) or s in pvw_late
+            late[s] = late.get(s, False) or _lt
+            _in_frames[s] = _in_frames.get(s, 0) + 1
+            if _lt:
+                _in_late[s] = _in_late.get(s, 0) + 1
+    _open_wired_inputs()
+    _sl_dbg = dbg
+    return wait_ns, late
+
+
+def _whole_frame_multi(Ls, outs, ts_in_per_slot, plan=None):
+    """IMAGE ENTIÈRE, 2 M/Es or more (0.23.75): every M/E the frame needs, composed WHOLE in
+    compute order — a re-entry reads the program composed just before (no lookahead question
+    here); outputs written, then the PVWs (same budget guard as the 1-M/E path)."""
+    global _pvw_skips, _pvw_cost_ms
+    ts_cycle0 = time.time_ns()
+    out_index = out_pgm.next_index()
+    plan = plan or _me_frame_plan(Ls, outs)
+    byk = plan["byk"]; outs_by = plan["outs_by"]
+    _ME_WHOLE.clear()
+    bufs_all = dict()
+    for k in plan["order"]:
+        t0_ = time.perf_counter_ns()
+        L = byk[k]
+        if L["active"]:
+            f_from, ts_from = _read_whole(L["from_idx"])
+            f_to, ts_to = _read_whole(L["to_idx"])
+            if ts_from: ts_in_per_slot[L["from_idx"]] = ts_from
+            if ts_to: ts_in_per_slot[L["to_idx"]] = ts_to
+            if f_from and f_to:
+                bg = blend_yuv_preset(f_from, f_to, L["alpha"], L["preset"])
+            else:
+                bg = f_to or f_from or empty_frame
+        else:
+            f_, ts_ = _read_whole(L["pgm"])
+            if ts_: ts_in_per_slot[L["pgm"]] = ts_
+            bg = f_ or empty_frame
+        vis = plan["vis"][k]
+        tgs = [outs[t] for t in outs_by[k]]
+        seqs = [[j for j, (pos, ks) in enumerate(vis) if _out_has(o, ks.get("_i", pos), ks)] for o in tgs]
+        if k in plan["need"]:
+            nk = ME_N_KEYERS[k - 1]
+            seqs.append([j for j, (pos, ks) in enumerate(vis) if ks.get("_i", pos) < nk])
+        bufs = dict(); own = set(); kcache = dict()
+        for op in _out_plan(seqs):
+            if op[0] == "bg":
+                bufs[op[1]] = bg
+            elif op[0] == "copy":
+                bufs[op[2]] = bufs[op[1]]
+                own.discard(op[1])
+            else:
+                t = op[2]
+                if t not in own:
+                    bufs[t] = np.frombuffer(bufs[t], dtype=np.uint8).copy()
+                    own.add(t)
+                _whole_key_one(_planes_of(bufs[t]), vis[op[1]][1], ts_in_per_slot, kcache, op[1])
+        for j, t in enumerate(outs_by[k]):
+            bufs_all[t] = bufs.get(j, bg)
+        if k in plan["need"]:
+            b_ = bufs.get(len(tgs), bg)
+            _ME_WHOLE[ME_SRC_BASE + k] = b_ if isinstance(b_, (bytes, bytearray)) else bytes(np.asarray(b_))
+        if LT_ON:
+            _lt_acc["me%d" % k] += time.perf_counter_ns() - t0_
+    delai_etage.observe(out_pgm, out_index, [])
+    for t, o in enumerate(outs):
+        _ecrire_sortie(_out_w(o), bufs_all.get(t, empty_frame), out_index)
+    _vid_idle.set()
+    _pgm_commit_ms.append((time.time_ns() - ts_cycle0) / 1e6)
+    for k in sorted(plan["pv"]):
+        if not plan["pvw_on"][k]:
+            continue
+        w_ = out_pvw if k == 1 else globals().get("out_pvw_me%d" % k)
+        if w_ is None:
+            continue
+        L = byk[k]
+        src_, ts_ = _read_whole(L["pvw_bgd"])
+        if ts_: ts_in_per_slot[L["pvw_bgd"]] = ts_
+        yuv_pvw = src_ or empty_frame
+        pk = [ks for _p, ks in plan["pv"][k]]
+        if pk:
+            _t_pv2 = time.time_ns()
+            if (_t_pv2 - ts_cycle0) / 1e6 + _pvw_cost_ms > PVW_BUDGET_FRAC * 1000.0 / FPS:
+                _pvw_skips += 1
+            else:
+                yuv_pvw = _compose_keyers_whole(yuv_pvw, pk, ts_in_per_slot)
+                _pvw_cost_ms = (time.time_ns() - _t_pv2) / 1e6
+        _ecrire_sortie(w_, yuv_pvw, out_index)
+
+
 def _reopen_outputs():
     """Nouvelle génération de toutes les sorties (saut d'horloge) : Writer.regenerate purge chaque
     flux puis le recrée — les lecteurs aval le retrouvent par leur garde de génération (écriture
@@ -7018,9 +8396,15 @@ def _ouvrir_sortie(name):
     return bobimxl.Writer(inst, name, WIDTH, HEIGHT, CHROMA, BIT_DEPTH, FPS, 1,
                           **(dict(slice_height=SLICE_LINES) if SLICE_ON else dict()))
 
+# PVW of M/E 2..4 (0.23.75), published only when its M/E says so (`mes[k].pvw`): <host>_me<k>_pvw.
+_ME_PVW_OUT = [(M["n"], "out_pvw_me%d" % M["n"], M["pvw_shm"]) for M in state["mes"] if M["pvw_on"]]
+ANY_PVW = HAS_PVW or bool(_ME_PVW_OUT)
+
+
 def _all_writers():
     """Writers ouverts : les sorties programme, puis le PVW s'il existe (0.23.53)."""
-    return [w for w in [_out_w(o) for o in OUTPUTS] + [globals().get("out_pvw")] if w is not None]
+    return [w for w in [_out_w(o) for o in OUTPUTS] + [globals().get("out_pvw")]
+            + [globals().get(v) for _k, v, _s in _ME_PVW_OUT] if w is not None]
 
 
 def _open_all_outputs():
@@ -7029,6 +8413,8 @@ def _open_all_outputs():
     for o in OUTPUTS:
         g[o["var"]] = _ouvrir_sortie(o["shm"])
     g["out_pvw"] = _ouvrir_sortie(SHM_OUT_PVW) if HAS_PVW else None
+    for _k, v, shm in _ME_PVW_OUT:
+        g[v] = _ouvrir_sortie(shm)
 
 
 out_pgm = out_clean = out_pvw = None     # sortie 1 ou PVW absents (0.23.53) : None, jamais un fantôme
@@ -7136,6 +8522,8 @@ while True:
         # Volet du fond : géométrie figée au départ, adoucissement VIVANT (lu sous le même verrou).
         manual_preset = _live_wipe_preset(manual.get("preset")) if manual is not None else None
         trans_preset  = _live_wipe_preset(trans.get("preset")) if trans is not None else None
+        # M/E 2..4 (0.23.75) : figées dans le MÊME verrou — une prise liée part sur la même image.
+        mes_now = [_me_latch(_k) for _k in range(2, N_MES + 1)] if N_MES > 1 else None
 
     # Capture ts_in par slot lu ce cycle (pour latence par câble)
     ts_in_per_slot = {{}}
@@ -7160,6 +8548,15 @@ while True:
         bgd_preset   = trans_preset
     _tally_now = _tally_inputs(bgd_active, bgd_alpha, bgd_from_idx, bgd_to_idx, pgm,
                                keyers_now, pvw_bgd, pvw_keyers, outs_now)
+    _me_all = _me_plan_now = None
+    if mes_now is not None:
+        # Plusieurs M/E (0.23.75) : la M/E 1 telle que la boucle vient de la figer, puis les autres ;
+        # un seul plan de trame (ordre de calcul) pour le tally et la composition.
+        _me_all = [dict(k=1, active=bgd_active, alpha=bgd_alpha, from_idx=bgd_from_idx, to_idx=bgd_to_idx,
+                        preset=bgd_preset, pgm=pgm, pvw=pvw, keyers=keyers_now, pvw_bgd=pvw_bgd,
+                        pvw_keyers=pvw_keyers)] + mes_now
+        _me_plan_now = _me_frame_plan(_me_all, outs_now)
+        _tally_now = _tally_multi(_me_all, outs_now, _me_plan_now)
 
     # ─ Cadence : genlock verrou sur l'entrée de RÉFÉRENCE (choix opérateur, FIXE), ou free-run ─
     # On émet 1 sortie par nouvelle trame de la réf (verrou 1:1, latence mini, pas de requantif). La
@@ -7226,6 +8623,7 @@ while True:
                         if _kn["type"] == "linear":
                             cand.add(_kn["key_input"])
                 cand.discard(ref_idx)
+                cand = set(c_ for c_ in cand if not _is_me_src(c_))   # un programme de M/E n'a pas d'en-tête
                 budget_deadline = time.time() + ALIGN_BUDGET * interval
                 while time.time() < budget_deadline:
                     behind = False
@@ -7264,7 +8662,10 @@ while True:
     # émission sur la caméra 1, elle part faire autre chose, on continue sans elle et l'index ne
     # s'en aperçoit pas. `sync_ref` ne sert qu'à la CADENCE et à l'ALIGNEMENT des entrées.
     _sl_waited = 0   # mode tranche : cumul des attentes get_slice de la trame (EXCLUES de own_latency)
-    if SLICE_ON:
+    if _me_all is not None and not SLICE_ON:
+        # Image entière, plusieurs M/E (0.23.75) : chaque M/E composée entière, dans l'ordre de calcul.
+        _whole_frame_multi(_me_all, outs_now, ts_in_per_slot, _me_plan_now)
+    elif SLICE_ON:
         # ─ MODE TRANCHE : trame bandée à l'INDEX de la référence (verrou-référence INDEXÉ).
         # LATCH d'état par grain : bgd_alpha/bgd_preset/sélections (calculés ci-dessus, avant la
         # cadence), keyer et overlay sont FIGÉS ICI et servent pour TOUTES les bandes de la trame
@@ -7273,12 +8674,16 @@ while True:
         ovl = None          # (0.23.52) plus d'habillage à part : c'est le DSK 1, dans keyers_now
         _sl_late = dict()
         try:
-            _sl_waited, _sl_late = _slice_frame(int(grid_now), None,
-                                                bgd_active, bgd_alpha,
-                                                bgd_from_idx, bgd_to_idx, bgd_preset,
-                                                keyer_alpha_now, keyer_state, ovl,
-                                                pgm, pvw_bgd, ts_in_per_slot, keyers=keyers_now,
-                                                pvw_keyers=pvw_keyers, outs=outs_now)
+            if _me_all is not None:
+                _sl_waited, _sl_late = _slice_frame_multi(int(grid_now), _me_all, outs_now, ts_in_per_slot,
+                                                          _me_plan_now)
+            else:
+                _sl_waited, _sl_late = _slice_frame(int(grid_now), None,
+                                                    bgd_active, bgd_alpha,
+                                                    bgd_from_idx, bgd_to_idx, bgd_preset,
+                                                    keyer_alpha_now, keyer_state, ovl,
+                                                    pgm, pvw_bgd, ts_in_per_slot, keyers=keyers_now,
+                                                    pvw_keyers=pvw_keyers, outs=outs_now)
         except Exception as _e:
             # Garde-fou : une trame tranche qui plante ne tue PAS la boucle (la sortie garde
             # sa dernière image via le ring, cadence inchangée).
@@ -7418,8 +8823,11 @@ while True:
                 metrics["fps"] = round((frame_index - _fps_last_idx) / _dt, 1)
             _fps_last_idx = frame_index; _fps_last_t = _now
             metrics["frame_index"] = frame_index
-            metrics["pgm"] = pgm
-            metrics["pvw"] = pvw
+            metrics["pgm"] = _src_pub(pgm)
+            metrics["pvw"] = _src_pub(pvw)
+            if N_MES > 1:
+                metrics["mes"] = dict(n=N_MES, frames=_me_stats["frames"], staged=_me_stats["staged"],
+                                      stages_max=_me_stats["stages_max"])
             metrics["sync_ref"] = ref_idx
             metrics["sync_ref_lost"] = ref_lost
             metrics["inputs_latency_ms"] = {{k: v.avg() for k, v in lat_in.items()}}

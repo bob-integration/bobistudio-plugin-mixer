@@ -337,6 +337,80 @@ Le mélangeur peut composer et publier ses trois sorties **bande par bande** au 
 - Le rendu bandé est identique au rendu plein (mêmes images, octet pour octet).
 - Garde-fous intégrés : la sortie n'est **jamais en retard** (budget de trame dur ; une entrée trop lente est figée sur sa dernière image complète pour cette trame seulement) ; une source **chroniquement en retard** est signalée dans les métriques, avec le conseil d'insérer un délai d'1 image (plugin Délai) sur cette entrée.
 
+## Plusieurs M/E (moteur, 0.23.75)
+
+Paramètre `mes` : absent = **1 M/E**, le mélangeur d'avant, inchangé (mêmes actions, mêmes états, mêmes
+flux). `mes: 2` (un nombre, 1 à 4) ou une liste d'objets, M/E 1 d'abord : `n_keyers` (1 à 4 ; celui de
+la M/E 1 reste le `n_keyers` général), `pvw` (PVW publié : vrai par défaut pour la M/E 1 seulement),
+`linked`, `dissolve_ms`. Changer le nombre de M/E ou de keyers d'une M/E = **redéploiement**.
+
+- Toutes les M/E partagent les entrées, le format et les groupes de délai. Chacune a ses bus BGD A/B,
+  sa transition et sa T-barre, ses keyers, son NEXT TRANSITION, sa durée d'AUTO et son PVW
+  (flux `<hôte>_me<k>_pvw`).
+- **Sorties** : chaque sortie programme porte `me` (1 par défaut) et choisit ses couches parmi les
+  keyers de cette M/E (`k1`…) ; les DSK (`d1`, `d2`) ne vont que sur les sorties de la M/E 1 (refus
+  `dsk_me1_only`). Une sortie sans nom d'une M/E k s'appelle « ME<k> PGM » (flux `<hôte>_me<k>_pgm`) ;
+  le PGM d'une M/E n'est publié en flux que si une sortie le prend. Le PVW de la M/E 1 se base sur une
+  sortie de la M/E 1.
+- **Ré-entrée** : la source `"me<k>"` (bus PGM/PVW, fill et key des keyers et des DSK) est le programme
+  de la M/E k : son fond et tous ses keyers visibles, jamais un DSK. Une sélection qui fermerait une
+  boucle est refusée (409 `me_cycle`, la boucle nommée dans `params.cycle`), rien n'est appliqué ;
+  l'ordre de calcul (`me_order` dans `/state`) suit chaque changement accepté, figé à chaque image.
+- **Prise liée** : `POST /me/linked {me, linked}` (persisté). CUT ou AUTO sur une M/E liée part sur
+  toutes les M/E liées, au même instant donc sur la même image ; chaque AUTO garde sa durée
+  (`duration_ms` du corps : celle de la M/E visée ; 0 = CUT pour toutes). `/take {me: [1, 2]}` groupe
+  explicitement (la durée du corps vaut alors pour toutes).
+- **Macros** : toute action de M/E prend `me` (1 à 4, 1 par défaut) ; états `me.<k>.pgm`, `me.<k>.pvw`,
+  `me.<k>.on_air` (visible sur une sortie qui compte pour le tally, ré-entrées comprises),
+  `me.<k>.linked`, `n_mes` ; `pgm` reste celui de la M/E 1. `/state.mes` (à partir de 2 M/E) donne le
+  document complet de chaque M/E ; `loop_timing.mes_ms` le temps de chaque M/E sur la boucle PGM.
+- Pas encore (étapes suivantes) : l'interface et l'assistant multi-M/E, l'arbre de paramètres par M/E,
+  le tally vert à travers les ré-entrées, le pupitre ATEM par M/E, les aperçus web des keyers d'une
+  M/E k.
+
+## Plusieurs M/E : dans un seul mélangeur, ou des mélangeurs chaînés ?
+
+Il y a deux façons d'avoir plusieurs bancs M/E :
+
+- **plusieurs M/E dans un seul mélangeur** (jusqu'à 4) : un seul conteneur calcule toutes les M/E ;
+- **des mélangeurs chaînés** : un conteneur par M/E, la sortie de l'un entre comme source dans le suivant.
+
+### Ce qu'on a mesuré
+
+Mesures du 28/11/2026 sur dell-1, en 1080p50, mode tranche, mélangeur 0.23.73, trois mélangeurs à la suite.
+
+| | Retard ajouté par mélangeur chaîné | Calcul du mélangeur suivant |
+|---|---|---|
+| Sans keyer à l'antenne | 0,7 à 1,4 ms (jusqu'à 2 ms) | environ +15 % |
+| Avec un DSK linéaire à l'antenne | 2 à 4 ms (jusqu'à 6 ms) | **+50 à 65 %** par image |
+
+Un mélangeur chaîné ne retarde **jamais** d'une image entière : il suit le précédent bande par bande, sur la même image. Mais avec des keyers à l'antenne, le mélangeur suivant reçoit des images qui arrivent par morceaux. Il calcule donc par petites bandes, ce qui lui coûte nettement plus cher.
+
+Dans un seul mélangeur, une M/E utilisée par une autre est calculée juste avant, bande par bande, pendant que la bande est encore dans le cache du processeur. Il n'y a ni passage par le bus MXL ni attente entre M/E.
+
+### Un seul mélangeur, quand…
+
+- **des keyers sont à l'antenne** dans les M/E : on évite 2 à 4 ms par M/E et une bonne part du calcul en plus ;
+- **les prises doivent partir ensemble** : plusieurs M/E LIÉES font leur CUT ou leur AUTO sur la **même image**, ce que deux conteneurs ne savent pas garantir. Chaque AUTO garde sa durée ;
+- **une M/E en alimente une autre** (ré-entrée) : le tally suit automatiquement les sources à travers les M/E ;
+- **les M/E partagent les mêmes entrées et le même format.**
+
+### Des mélangeurs chaînés, quand…
+
+- **les M/E tournent sur des machines différentes** : un conteneur vit sur un seul nœud ;
+- **il faut les isoler** : deux productions indépendantes, ou une M/E de secours qui ne doit pas tomber avec l'autre. Dans un seul mélangeur, une panne arrête toutes les M/E en même temps ;
+- **le calcul ne tient pas dans un seul mélangeur** : toutes les M/E partagent les 20 ms d'une image à 50p. Pour repère, sur un seul fil de calcul, un chroma + un DSK linéaire coûtent environ 12 ms, deux chroma environ 13,5 ms. Deux M/E chargées de chroma peuvent donc dépasser le budget ;
+- **les M/E n'ont pas les mêmes entrées ou le même format** ;
+- **les M/E sont légères**, sans keyer à l'antenne : le maillon coûte environ 1 ms, chaîner reste acceptable.
+
+### À savoir
+
+- Une M/E peut prendre le PGM de n'importe quelle autre. Un choix qui créerait une boucle (M/E 1 → M/E 2 → M/E 1) est **refusé** au moment du clic.
+- Les DSK sont communs au mélangeur et ne vont que sur les sorties de la M/E 1.
+- Changer le **nombre** de M/E redémarre le mélangeur (↻).
+- Un keyer DVE dont la source est une autre M/E, et qui lit des lignes plus bas que la bande en cours (image réduite ou déplacée vers le haut), oblige à calculer cette M/E sur l'image entière avant lui. On reste sur la même image, mais le gain de cache est perdu sur ce chemin.
+- Le premier mélangeur d'une chaîne a son propre retard, qui dépend de son **mode de latence** : environ 23 ms en `fixed_1` (par défaut), environ 6 ms en `fastest`. Ce retard ne vient pas du chaînage.
+
 ## Diagnostic
 
 - `GET :8082/preview.png` renvoie une image fixe du PGM courant — utile pour vérifier l'état

@@ -600,5 +600,8 @@
   "plugin.mixer.dve_snap_tip": "Snaps to the frame's edges and centre and to the other DVEs; arrow keys bypass it.",
   "plugin.mixer.dve_keys": "DVE placement shortcuts",
   "type.mixer.cfg.mvk_threads.label": "C kernel threads",
-  "type.mixer.cfg.mvk_threads.help": "Number of OpenMP threads of the C kernels (keyers, transitions), the same for PGM and PVW. 0 = automatic (1 today: the least time lost by the PGM loop, measured on dell-1 on 2026-11-28). The BOBI_MVK_THREADS environment variable, when set, wins. Taken into account when the script restarts."
+  "type.mixer.cfg.mvk_threads.help": "Number of OpenMP threads of the C kernels (keyers, transitions), the same for PGM and PVW. 0 = automatic (1 today: the least time lost by the PGM loop, measured on dell-1 on 2026-11-28). The BOBI_MVK_THREADS environment variable, when set, wins. Taken into account when the script restarts.",
+  "plugin.mixer.err_me_cycle": "Refused: this choice would close a loop between M/Es ({cycle}).",
+  "plugin.mixer.err_me_range": "This mixer has {max} M/E(s).",
+  "plugin.mixer.err_dsk_me1_only": "DSKs only go on outputs of M/E 1 (this output is on M/E {me})."
 }
