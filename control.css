@@ -436,12 +436,23 @@
 .mx-bus-row > .mx-link-slot:empty { display:none; }
 .mx-link-chip { font-family:var(--font-mono); font-size:0.72em; letter-spacing:0.04em; white-space:nowrap; }
 .mx-lk-row { display:flex; flex-wrap:wrap; gap:6px; align-items:center; margin:4px 0; }
+.mx-lk-note { flex-basis:100%; }          /* « sans effet : KEY 1 est en DVE » (0.23.81), sous le lien */
+/* Allumage auto (0.23.81) : liste des couches à gauche, règle de la couche choisie à droite ; étroit : l'une sous l'autre. */
+.mx-auto { display:grid; grid-template-columns:minmax(180px,240px) minmax(0,1fr); gap:14px; align-items:start; }
+.mx-auto-list { display:flex; flex-direction:column; gap:4px; max-height:60vh; overflow-y:auto; }
+.mx-auto-rule { display:flex; flex-direction:column; gap:8px; min-width:0; }
+.mx-auto-tools .mx-auto-filter { width:12em; }
+.mx-auto-srcs { display:flex; flex-wrap:wrap; gap:4px; max-height:40vh; overflow-y:auto; }
+.mx-side .mx-auto { grid-template-columns:minmax(0,1fr); }
+.mx-set-page[data-set-p="autoon"] .mx-side-sec:not([hidden]) { columns:auto; }
+.mx-kf-remind { align-items:center; gap:8px; }
 .mx-lk-table { border:1px solid var(--border-soft); border-radius:4px; padding:6px 8px; margin:6px 0; }
 .mx-lk-outs { display:flex; flex-direction:column; gap:6px; }
+.mx-lk-outs-me { display:flex; flex-direction:column; gap:6px; }
+.mx-lk-outs-me-lab { font-family:var(--font-mono); font-size:0.75em; font-weight:700; letter-spacing:0.06em; color:var(--text-muted); }
 
 /* Automatique selon la source (0.23.78) : puce AUTO sous la durée de la couche, sources du ⚙ serrées. */
 .mx-kf-chip { align-self:center; }
-.mx-kf-srcs { gap:6px; }
 
 /* ─── Onglet « Réglages » plein écran (0.23.80, variante A de Cyril, 29/11) ─────────────────────
  * Mise en page seule : à gauche une colonne FIXE de zones (touches du catalogue `ctl-push--nav`, à
@@ -478,8 +489,14 @@
 .mx-set-page .mx-overlay-box, .mx-set-page .mx-tally-box { margin-top:0; }
 .mx-set-page .mx-wipe-controls { padding-left:0; margin-left:0; border-left:0; }
 .mx-set-page input[type=number] { width:90px; }
-/* Sortie choisie : sa colonne de la matrice cernée (le rendu de la section n'en sait rien). */
-.mx-set-page .mx-out-sel { outline:2px solid var(--bus-keyer); outline-offset:2px; }
+/* Sorties (0.23.81) : matrice d'un M/E, liste des sorties — une seule colonne (la mise en colonnes
+   faisait voir « PVW basé sur » et le titre de la forme une seconde fois en haut à droite). */
+.mx-set-page[data-set-p="out"] .mx-side-sec:not([hidden]), .mx-set-page[data-set-p="outlist"] .mx-side-sec:not([hidden]) { columns:auto; }
+/* Réglages du bloc transition (page TRANS) : une rangée par réglage, libellé au-dessus. */
+.mx-set-trans { display:flex; flex-direction:column; gap:12px; }
+.mx-set-trow { display:flex; flex-direction:column; align-items:flex-start; gap:6px; }
+.mx-set-trow[hidden] { display:none; }
+.mx-set-trow .mx-dur { flex:none; width:8.5em; }
 .mx-set-struct { padding:14px 16px; border:1px solid var(--border-soft); border-radius:6px; background:var(--bg-input);
     display:flex; flex-direction:column; gap:10px; align-items:flex-start; }
 @media (max-width:900px) {
@@ -489,4 +506,6 @@
     .mx-set-nav-keys { flex-direction:row; gap:14px; flex:none; }
     .mx-set-follow, .mx-set-legend { flex:none; }
     .mx-set-page .mx-side-sec:not([hidden]) { columns:auto; }
+    .mx-auto { grid-template-columns:minmax(0,1fr); }
+    .mx-auto-list { max-height:30vh; }
 }

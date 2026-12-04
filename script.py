@@ -2544,6 +2544,27 @@ _tables_links_init()
 #     one) — holds until the next change of the background; then the rule resumes. Arming the rule
 #     (switching it on, or a list that was empty) moves nothing: it acts at the next change.
 # No rule on (off, or an empty list): nothing of this runs — frame path and state of 0.23.77.
+#
+# TRIGGER AND MODE (0.23.81, Cyril's request of 29/11 — « des conditions d'allumage » per keyer). ONE
+# rule per layer = a trigger + a mode + the list. No AND / OR of several conditions.
+#   · trigger "own" (default, the rule of 0.23.78): the PGM background of the layer's own M/E;
+#   · trigger "me:<k>": the PGM background of ANOTHER M/E (DSK 1 on when M/E 2 is on CAM 3). An AUTO
+#     of M/E k: the layer runs its own AUTO on what is LEFT of that transition (same end); a T-bar of
+#     M/E k: the layer changes when it is committed; a CUT: same request / same frame. "me:<own>" is
+#     kept as written (a macro reads back what it set) and behaves as "own";
+#   · trigger "on_air": the sources ON AIR — what the red tally counts on the outputs that count for
+#     the tally, re-entries unrolled — taken from the state the moves in progress lead to (a
+#     background AUTO at its arrival, a layer at its `to_active`; a T-bar at its commit). It changes
+#     when a background or a layer changes. Its loop rule: NO layer carrying an on_air rule is ever
+#     part of that set (its own fill and key, nor any other on_air layer's) — so a layer cannot switch
+#     itself, and two on_air layers cannot drive each other: the set depends on backgrounds and
+#     non-on_air layers only, it has no cycle. Geometry is not looked at (a DVE placed off the frame
+#     still counts — the red tally excludes it). When it changes during a background AUTO, the layer
+#     runs its AUTO on what is left of the longest one in progress; otherwise it changes at once;
+#   · mode "include" (default): on ⇔ the trigger is in the list (on_air: one of the listed sources is
+#     on air); mode "exclude": on EXCEPT when it is. An empty list does nothing, in both modes.
+# A manual gesture still holds until the next change of the trigger; arming, or changing the
+# trigger or the mode, acts at the next change.
 # Set HOT (POST /keyer/follow, /dsk/<n>/follow, /me/<k>/keyer/follow), persisted with the delays
 # document (key `key_follow`, absent when no layer has a rule).
 FOLLOW_SRCS_MAX = 64
@@ -2554,8 +2575,154 @@ _KF_ON = [False]                  # some rule is live: _kf_step runs at the latc
 def _kf_rule(me, L, create=False):
     r = _KF.get((me, L))
     if r is None and create:
-        r = _KF[(me, L)] = dict(on=False, srcs=[], seen=None, pend=None, man=False)
+        r = _KF[(me, L)] = dict(on=False, srcs=[], seen=None, pend=None, man=False, trigger="own", mode="include")
     return r
+
+
+KF_MODES = ("include", "exclude")
+
+
+def _kf_trigger(me, raw):
+    """A trigger as given -> "own", "me:<k>" (k an existing M/E — its own one behaves as "own"), "on_air"; or None."""
+    s_ = str("own" if raw is None else raw).strip().lower().replace(" ", "").replace("/", "")
+    if s_ in ("", "own"):
+        return "own"
+    if s_ in ("on_air", "onair"):
+        return "on_air"
+    if s_.startswith("me"):
+        try:
+            k = int(s_[2:].lstrip(":"))
+        except ValueError:
+            return None
+        if not 1 <= k <= N_MES:
+            return None
+        return "me:%d" % k
+    return None
+
+
+def _kf_own(me, r):
+    """The rule watches the PGM background of its own M/E ("own", or "me:<its M/E>")."""
+    return r["trigger"] == "own" or r["trigger"] == "me:%d" % me
+
+
+def _kf_hit(r, v):
+    """The layer's state the rule wants for trigger value `v` (a source, or the on_air frozenset)."""
+    hit = any(x in v for x in r["srcs"]) if isinstance(v, frozenset) else (v in r["srcs"])
+    return hit if r["mode"] == "include" else not hit
+
+
+def _kf_dest(M, L, k):
+    """Where layer L of M/E M is heading: its part in the background AUTO, its own AUTO, or its state."""
+    tr = M["transition"]
+    if tr is not None and L in (tr.get("keyers") or dict()):
+        return bool(tr["keyers"][L]["to_active"])
+    au = M["key_autos"].get(L)
+    if au is not None:
+        return bool(au["to_active"])
+    return bool(k["active"])
+
+
+def _kf_air():
+    """(frozenset of the sources on air, ms left of the longest background AUTO in progress) for the
+    on_air rules (appelant sous state_lock) — cf. the TRIGGER AND MODE notes above."""
+    excl = set(key for key, r in _KF.items() if r["trigger"] == "on_air" and _kf_live(r))
+    now = time.time()
+    left = 0.0
+    bg = dict()
+    lays = dict()
+    for k in range(1, N_MES + 1):
+        M = _me_state(k)
+        tr = M["transition"]
+        if M["manual_mix"] is None and tr is not None and tr.get("bgd"):
+            bg[k] = tr["bgd"]["to_idx"]
+            left = max(left, tr["duration_ms"] - (now - tr["start"]) * 1000.0)
+        else:
+            bg[k] = M["pgm"]
+        with _me_ctx(k):
+            ls = _layers()
+        on = []
+        for L, ks in enumerate(ls):
+            if (k, L) in excl or ks.get("type") == "web" or not _kf_dest(M, L, ks):
+                continue
+            src = [ks["input"]] + ([ks["key_input"]] if ks.get("type") == "linear" else [])
+            on.append((L, ks, src))
+        lays[k] = on
+
+    def prog(k, seen):
+        out = set()
+        nk = ME_N_KEYERS[k - 1]
+        raw = [bg[k]] + [v for L, ks, src in lays[k] if L < nk for v in src]
+        for v in raw:
+            out |= expand(v, seen)
+        return out
+
+    def expand(v, seen):
+        if _is_me_src(v):
+            j = v - ME_SRC_BASE
+            return set() if (j in seen or j not in bg) else prog(j, seen + (j,))
+        return set() if v == SRC_BLACK else set([v])
+    air = set()
+    for o in OUTPUTS:
+        if not o["tally"]:
+            continue
+        me = o.get("me", 1)
+        if me not in bg:
+            continue
+        air |= expand(bg[me], (me,))
+        for L, ks, src in lays[me]:
+            if _out_has(o, L, ks):
+                for v in src:
+                    air |= expand(v, (me,))
+    return frozenset(air), max(0.0, left)
+
+
+def _kf_far_value(r, air):
+    """(trigger value, ms left) of a rule watching another M/E or the sources on air."""
+    if r["trigger"] == "on_air":
+        return air if air is not None else _kf_air()
+    T = _me_state(int(r["trigger"][3:]))
+    tr = T["transition"]
+    if T["manual_mix"] is None and tr is not None and tr.get("bgd"):
+        return tr["bgd"]["to_idx"], max(0.0, tr["duration_ms"] - (time.time() - tr["start"]) * 1000.0)
+    return T["pgm"], 0.0
+
+
+def _kf_far(me, L, r, air):
+    """A rule whose trigger is another M/E or the sources on air (appelant sous state_lock): on a
+    CHANGE of its value, the layer goes where the rule says — its own AUTO on the time left of the
+    background AUTO that carries the change, else at once."""
+    v, left = _kf_far_value(r, air)
+    if v == r["seen"]:
+        return
+    r["seen"] = v
+    r["man"] = False
+    want = _kf_hit(r, v)
+    with _me_ctx(me) as M:
+        if L >= len(_layers()):
+            return
+        k = _layer(L)
+        if _kf_dest(M, L, k) == want:
+            return
+        _cancel_keyer_motion(L)
+        if bool(k["active"]) == want:
+            return
+        if left >= 1.0:
+            M["key_autos"][L] = dict(from_active=bool(k["active"]), to_active=want, start=time.time(),
+                                     duration_ms=int(left), mode=k.get("auto_mode"), dir=k.get("auto_dir"),
+                                     rev=bool(k.get("auto_rev")))
+        else:
+            k["active"] = want
+
+
+def _kf_rearm_air():
+    """The on_air set depends on WHICH layers carry an on_air rule: when that changes, every on_air
+    rule takes the new set as seen (nothing moves; they act at the next change)."""
+    air = None
+    for r in _KF.values():
+        if r["trigger"] == "on_air" and _kf_live(r):
+            if air is None:
+                air = _kf_air()
+            r["seen"] = air[0]
 
 
 def _kf_live(r):
@@ -2578,6 +2745,11 @@ def _kf_move(M):
 def _kf_arm(me, r):
     """The rule (re)armed (appelant sous state_lock): the background on PGM now — and a move in
     progress — count as seen; the rule acts at the NEXT change."""
+    if not _kf_own(me, r):
+        r["seen"] = _kf_far_value(r, None)[0]
+        r["pend"] = None
+        r["man"] = False
+        return
     M = _me_state(me)
     r["seen"] = M["pgm"]
     mv = _kf_move(M)
@@ -2589,7 +2761,7 @@ def _kf_hold(L, M=None):
     """A manual gesture on layer L of the M/E addressed (appelant sous state_lock): it holds for
     the change in progress (nothing to record between changes: the rule is edge-triggered)."""
     r = _kf_rule(_me_num(M), L)
-    if r is not None and r["pend"] is not None:
+    if r is not None and r["pend"] is not None and _kf_own(_me_num(M), r):
         r["man"] = True
 
 
@@ -2598,7 +2770,7 @@ def _kf_claim(M, idxs):
     me = _me_num(M)
     for L in idxs:
         r = _kf_rule(me, L)
-        if _kf_live(r):
+        if _kf_live(r) and _kf_own(me, r):
             r["seen"] = M["pgm"]
             r["pend"] = None
             r["man"] = False
@@ -2617,8 +2789,14 @@ def _kf_set(L, on):
 def _kf_step():
     """Applies every live rule (appelant sous state_lock) — at the frame latch, after the links,
     and at the end of every control request."""
+    air = None
     for (me, L), r in list(_KF.items()):
         if not _kf_live(r):
+            continue
+        if not _kf_own(me, r):
+            if r["trigger"] == "on_air" and air is None:
+                air = _kf_air()          # once per step, shared by every on_air rule
+            _kf_far(me, L, r, air)
             continue
         with _me_ctx(me) as M:
             if L >= len(_layers()):
@@ -2630,7 +2808,7 @@ def _kf_step():
                 r["pend"] = None
                 r["seen"] = pend
                 if not r["man"]:
-                    _kf_set(L, pend in r["srcs"])
+                    _kf_set(L, _kf_hit(r, pend))
                 r["man"] = False
                 pend = None
             if mv is not None:
@@ -2652,7 +2830,7 @@ def _kf_step():
                     r["man"] = False
                 if r["man"]:
                     continue
-                want = to in r["srcs"]
+                want = _kf_hit(r, to)
                 if L in parts:                  # ours, the incoming source changed (hot bus)
                     parts[L]["to_active"] = want
                 elif bool(_layer(L)["active"]) != want:
@@ -2666,7 +2844,7 @@ def _kf_step():
             if M["pgm"] != r["seen"]:           # CUT
                 r["seen"] = M["pgm"]
                 r["man"] = False
-                _kf_set(L, M["pgm"] in r["srcs"])
+                _kf_set(L, _kf_hit(r, M["pgm"]))
 
 
 def _kf_layer_key(me, L):
@@ -2710,7 +2888,8 @@ def _kf_srcs(raw):
 
 def _kf_pub(me, L):
     r = _kf_rule(me, L)
-    return dict(follow=bool(r and r["on"]), follow_sources=[_src_pub(v) for v in (r["srcs"] if r else [])])
+    return dict(follow=bool(r and r["on"]), follow_sources=[_src_pub(v) for v in (r["srcs"] if r else [])],
+                follow_trigger=(r["trigger"] if r else "own"), follow_mode=(r["mode"] if r else "include"))
 
 
 def _kf_doc():
@@ -2719,8 +2898,12 @@ def _kf_doc():
     out = []
     for (me, L), r in sorted(_KF.items()):
         if r["on"] or r["srcs"]:
-            out.append(dict(me=me, layer=_kf_layer_key(me, L), on=bool(r["on"]),
-                            sources=[_src_pub(v) for v in r["srcs"]]))
+            d = dict(me=me, layer=_kf_layer_key(me, L), on=bool(r["on"]), sources=[_src_pub(v) for v in r["srcs"]])
+            if r["trigger"] != "own":
+                d["trigger"] = r["trigger"]      # absent = "own" (0.23.78 documents unchanged)
+            if r["mode"] != "include":
+                d["mode"] = r["mode"]
+            out.append(d)
     return out or None
 
 
@@ -2739,13 +2922,18 @@ def _kf_init():
             me = 0
         L = _kf_layer_of(me, d.get("layer")) if 1 <= me <= N_MES else None
         srcs, bad = _kf_srcs(d.get("sources"))
-        if L is None or srcs is None:
+        trg = _kf_trigger(me, d.get("trigger")) if L is not None else None
+        mode = str(d.get("mode") or "include").strip().lower()
+        if L is None or srcs is None or trg is None or mode not in KF_MODES:
             warn.append("%s %s" % (d.get("me"), d.get("layer")))
             continue
         r = _kf_rule(me, L, create=True)
         r["on"] = _as_bool(d.get("on", True))
         r["srcs"] = srcs
-        _kf_arm(me, r)
+        r["trigger"] = trg
+        r["mode"] = mode
+    for (me, L), r in _KF.items():
+        _kf_arm(me, r)                 # once every rule is known (the on_air set depends on them all)
     _kf_refresh()
     if warn:
         w = "automatiques de keyer ignorés : " + ", ".join(warn)
@@ -2758,6 +2946,8 @@ def _kf_post(L, body):
       {{"on"|"follow": bool}}        switches it on / off ({{}} alone: toggles)
       {{"sources": [..] | "0, 2, me2"}}  replaces the list (sources numbered from 0; "" empties it)
       {{"add": src}} / {{"remove": src}}  one source added / removed
+      {{"trigger"|"follow_trigger": "own" | "me:<k>" | "on_air"}}   what the rule watches (0.23.81)
+      {{"mode"|"follow_mode": "include" | "exclude"}}               on when listed / on except when listed
     Combinable. An unreadable source -> 400 naming it, nothing applied. Returns (code, reply)."""
     me = _me_num()
     with state_lock:
@@ -2779,25 +2969,42 @@ def _kf_post(L, body):
         srcs, _bad = _kf_srcs([_src_pub(v) for v in srcs])
         if len(srcs) > FOLLOW_SRCS_MAX:
             return 400, dict(error="trop de sources", rejected=["sources"])
+        trg, mode = r["trigger"], r["mode"]
+        tk = "trigger" if "trigger" in body else ("follow_trigger" if "follow_trigger" in body else None)
+        if tk is not None:
+            trg = _kf_trigger(me, body.get(tk))
+            if trg is None:
+                return 400, dict(error="déclencheur illisible : %r" % (body.get(tk),), rejected=[tk], code="follow_trigger",
+                                 params=dict(trigger=str(body.get(tk))))
+        mk = "mode" if "mode" in body else ("follow_mode" if "follow_mode" in body else None)
+        if mk is not None:
+            mode = str(body.get(mk) or "").strip().lower()
+            if mode not in KF_MODES:
+                return 400, dict(error="mode illisible : %r" % (body.get(mk),), rejected=[mk], code="follow_mode",
+                                 params=dict(mode=str(body.get(mk))))
         key = "on" if "on" in body else ("follow" if "follow" in body else None)
         if key is not None:
             on = _as_bool(body.get(key))
-        elif not any(f in body for f in ("sources", "add", "remove")):
+        elif not any(f in body for f in ("sources", "add", "remove", "trigger", "follow_trigger", "mode", "follow_mode")):
             on = not r["on"]
         else:
             on = r["on"]
+        moved = (trg, mode) != (r["trigger"], r["mode"])
+        air_before = r["trigger"] == "on_air" and was
         r["on"] = on
         r["srcs"] = srcs
-        if _kf_live(r) and not was:
+        r["trigger"], r["mode"] = trg, mode
+        if _kf_live(r) and (not was or moved):
             _kf_arm(me, r)
+        if air_before != (r["trigger"] == "on_air" and _kf_live(r)):
+            _kf_rearm_air()              # the set of on_air layers changed (cf. _kf_air)
         _kf_refresh()
         pub = _kf_pub(me, L)
-    log("mixer: M/E %d layer %s follow %s %s" % (me, _kf_layer_key(me, L), "on" if pub["follow"] else "off",
-                                                 pub["follow_sources"]), "info")
+    log("mixer: M/E %d layer %s follow %s %s %s %s" % (me, _kf_layer_key(me, L), "on" if pub["follow"] else "off",
+                                                       pub["follow_trigger"], pub["follow_mode"], pub["follow_sources"]), "info")
     return 200, dict(ok=True, me=me, layer=_kf_layer_key(me, L), **pub)
 
 
-_kf_init()
 
 def _nr_after(used):
     """Fin d'une transition du fond (appelant sous state_lock) : en N/R, le sens du PROCHAIN volet
@@ -2903,6 +3110,9 @@ def _cancel_keyer_motion(i):
             if not mv["keyers"] and not mv.get("bgd"):
                 M[name] = None
     M["key_autos"].pop(i, None)
+
+
+_kf_init()                         # here: an on_air rule needs _layers / _layer (above) to be armed
 
 
 def _progress(start, duration_ms):
@@ -3707,6 +3917,9 @@ def _state_doc():
         s["caps"]["link_auto"] = list(LINK_AUTO)
         s["caps"]["buses"] = _bus_all()
         s["caps"]["links"] = dict(table=[""] + [t["name"] for t in state["tables"]], auto=list(LINK_AUTO))
+        # Allumage auto (0.23.81): the triggers and modes this mixer takes (macro parameter tree, enum_caps).
+        s["caps"]["follow"] = dict(follow_trigger=["own", "on_air"] + ["me:%d" % k for k in range(1, N_MES + 1)],
+                                   follow_mode=list(KF_MODES))
     s["inputs_timing"] = _inputs_timing()   # hors verrou : il le reprend
     # Temps perdu par la boucle PGM (0.23.69) — HORS du verrou d'état, que la boucle prend au latch :
     # même objet que :8080 (cf. TEMPS PERDU PAR LA BOUCLE PGM).

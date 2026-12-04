@@ -70,6 +70,7 @@ window.MXLPlugins.mixer = (function () {
     let tallyCtl = null;          // instance du contrôle de catalogue
     const tallyEnVol = new Set(); // clés dont l'écriture n'est pas revenue
     const tallyTimers = {};
+    const tallyPending = {};      // {key: {valeur, vmid}} — a write still in its 400 ms window (0.23.81)
     // ── ASSISTANT DE CONFIGURATION (0.23.56) ─────────────────────────────────────────────────────
     // wizard.js (manifeste ui.wizard_js), chargé à la demande. Ouvert à la PREMIÈRE OUVERTURE d'un
     // mélangeur neuf (`setup_pending`, posé par le formulaire de création) pour qui peut déployer ;
@@ -261,7 +262,9 @@ window.MXLPlugins.mixer = (function () {
     const jsv=v=>typeof v==='string'?`'${v.replace(/[^a-z0-9]/gi,'')}'`:String(v|0);
     const meOf=v=>{ const m=/^me(\d)$/.exec(String(v==null?'':v)); return m?parseInt(m[1],10):0; };
     // Nom court d'une source publiée : « #3 » pour une entrée, « M/E 2 » pour un programme.
-    function srcName(v){ const k=meOf(v); return k?'M/E '+k:(Number.isInteger(v)?'#'+(v+1):'—'); }
+    // Black (0.23.81 in the interface, engine 0.23.77): a link or a table can put "black" on a bus or a layer.
+    const isBlack=v=>v==='black';
+    function srcName(v){ const k=meOf(v); return k?'M/E '+k:isBlack(v)?T('plugin.mixer.src_black','Noir'):(Number.isInteger(v)?'#'+(v+1):'—'); }
     // Document d'un M/E dans /state brut (M/E 1 : `mes[0]`, ou le /state lui-même à 1 M/E).
     function meDoc(k){ const r=meRaw; if(!r) return null; return (Array.isArray(r.mes)&&r.mes[k-1])||(k===1?r:null); }
     // Arêtes du graphe des ré-entrées, comme le moteur (_me_srcs) : bus, deux côtés d'une transition ou
@@ -471,7 +474,7 @@ window.MXLPlugins.mixer = (function () {
             const h=meBankHtml(k); if(el._mxBank!==h){ el.innerHTML=h; el._mxBank=h; } }
         const tb=$('#mx-me-tabs-slot'); if(tb){ const h=meTabsHtml(); if(tb._mxTabs!==h){ tb.innerHTML=h; tb._mxTabs=h; } }
         const hd=$('#mx-me-curhead'); if(hd){ const h=meHeadHtml(meCur,true); if(hd._mxHead!==h){ hd.innerHTML=h; hd._mxHead=h; } }
-        const lk=$(`#mx-view-ops [data-me-linked="${meCur}"]`); if(lk){ const d=meDoc(meCur)||{}; lk.setAttribute('aria-pressed',d.linked?'true':'false'); }
+        $all(`#mx-view-ops [data-me-linked="${meCur}"], #mx-set-page [data-me-linked="${meCur}"]`).forEach(lk=>{ const d=meDoc(meCur)||{}; lk.setAttribute('aria-pressed',d.linked?'true':'false'); });
     }
     async function mePost(path,body){
         if(VMID==null) return false;
@@ -592,7 +595,7 @@ window.MXLPlugins.mixer = (function () {
         refreshAtemChip();
         meBanksRender();
         setNavLast=view==='settings'?setNavKeysHtml():'';
-        setMarkOut();
+        autoSigLast=autoSig();
     }
 
     // ─── Réglages du volet (0.23.44) : rotatifs du CATALOGUE (BobiControls), montés après le rendu ─
@@ -1146,19 +1149,49 @@ window.MXLPlugins.mixer = (function () {
             ${sideTabsHtml()}
             ${sideSecsHtml(s)}`;
     }
+    // SETTINGS of the transition block (0.23.81), for the « Réglages » tab page only (TRANS zone): type,
+    // next transition, duration, linked M/E, wipe shape and direction — never CUT, AUTO, T-bar nor bus
+    // keys. Same handlers and data-* as the block (they refresh every copy), but NO id: the block stays
+    // rendered (hidden) in Exploitation while the tab is shown. It acts on meCur, the M/E of the zone.
+    function transSettingsHtml(s){
+        const modes=MX_MODE_TYPES.map(m=>`<button type="button" class="ctl-bus ctl-bus--panel" data-bus="dis" data-mode="${m.key}"
+                role="radio" aria-checked="false" onclick="__mx.modeIconClick('${m.key}')"><span class="ctl-bus-cap">${esc(T('plugin.mixer.mode_'+m.key,m.label))}</span></button>`).join('');
+        const next=targetTypes().map(t=>`<button type="button" class="ctl-bus ctl-bus--panel" data-bus="dsk" data-target="${t.key}" aria-pressed="false"
+                aria-label="${esc(T('plugin.mixer.next_aria','Transition suivante : {l}').replace('{l}',t.label))}" onclick="__mx.targetToggle('${t.key}')">
+                <span class="ctl-bus-cap">${esc(t.label)}</span></button>`).join('');
+        const dur=s.default_dissolve_ms||0;
+        return `
+                <div class="mx-set-trans" data-set-trans="${meCur}">
+                <div class="mx-set-trow"><span class="mx-preset-section-label">${esc(T('plugin.mixer.sec_type','Type'))}</span>
+                    <div class="mx-modes" role="radiogroup" aria-label="${esc(T('plugin.mixer.sec_type','Type'))}">${modes}</div></div>
+                <div class="mx-set-trow"><span class="mx-preset-section-label">${esc(T('plugin.mixer.set_trans_next','Transition suivante'))}</span>
+                    <div class="mx-next" role="group">${next}</div></div>
+                <div class="mx-set-trow"><span class="mx-preset-section-label">${esc(T('plugin.mixer.duration','Durée'))}</span>
+                    <div class="mx-take-row">
+                    <label class="ctl-readout ctl-readout--panel mx-dur" title="${esc(frameRate?T('plugin.mixer.duration_si_tip','Durée en secondes:images (« 1:12 »), ou un nombre d\'images'):T('plugin.mixer.duration_ms','Durée (ms)'))}">
+                        <input type="text" inputmode="numeric" data-set-dur value="${esc(frameRate?fmtDur(dur):String(dur))}"
+                            aria-label="${esc(T('plugin.mixer.set_trans_dur_aria','Durée de la transition du M/E {k}').replace('{k}',meCur))}" onchange="__mx.dissolveMsCommit(this)"><span class="ctl-unit">${frameRate?'s:im':'ms'}</span></label>${
+                    nMes>1?meLinkedHtml(meCur):''}</div></div>
+                <div class="mx-wipe-controls mx-set-trow" hidden><span class="mx-preset-section-label">${esc(T('plugin.mixer.set_trans_wipe','Forme et sens du volet'))}</span>
+                    ${wipeIconsHtml()}<span data-set-dirmodes>${dirModesHtml(preset.wipe.reverse,preset.wipe.alternate,m=>`data-dirmode="${m}" onclick="__mx.dirModeSet('${m}')"`)}</span></div>
+                </div>`;
+    }
     // The settings sections themselves (0.23.80): ONE rendering, mounted either in the Exploitation
     // side panel or in the full-screen « Réglages » tab — never both at once (same ids, same handlers).
-    function sideSecsHtml(s){
+    function sideSecsHtml(s,inTab){
         const ovlOn=s.overlay_enabled, ovlUrl=s.overlay_url||'';
         return `<section class="mx-side-sec" data-sec="keyers" id="mx-side-keyer"${sideSecHidden('keyers')}>${sideKeyerHtml(s)}</section>
             <section class="mx-side-sec" data-sec="outputs" id="mx-side-outputs"${sideSecHidden('outputs')}>${sideOutputsHtml(s)}</section>${
-            lkEngine?`<section class="mx-side-sec" data-sec="links" id="mx-side-links"${sideSecHidden('links')}>${sideLinksHtml()}</section>`:''}
+            lkEngine?`<section class="mx-side-sec" data-sec="links" id="mx-side-links"${sideSecHidden('links')}>${sideLinksHtml()}</section>`:''}${
+            // « Allumage auto » (0.23.81): a full-screen page — the Réglages tab only, never the side panel
+            // (a list of every layer beside a grid of 20+ sources does not fit there; its keyer pages link to it).
+            inTab&&kfEngineOn()?`<section class="mx-side-sec" data-sec="autoon" id="mx-side-autoon"${sideSecHidden('autoon')}>${autoSecHtml()}</section>`:''}
             <section class="mx-side-sec" data-sec="transitions"${sideSecHidden('transitions')}>
-                <span class="mx-preset-section-label">${esc(T('plugin.mixer.sec_transition','Transition'))}</span>
+                <span class="mx-preset-section-label">${esc(T('plugin.mixer.sec_transition','Transition'))}</span>${inTab?transSettingsHtml(s):''}
                 <div id="mx-wipe-soft" class="mx-wipe-controls" hidden><div class="mx-wknob" data-wf="softness"></div></div>
                 ${wipeSettingsHtml()}
                 <div id="mx-comp" class="mx-wipe-controls mx-comp" hidden></div>
-                <p class="meta mx-wipe-hint" id="mx-wipe-hint">${esc(T('plugin.mixer.wipe_hint2','Douceur du volet : choisissez le type Wipe dans le bloc transition.'))}</p>
+                ${inTab?'':`<p class="meta mx-wipe-hint" id="mx-wipe-hint">${esc(T('plugin.mixer.wipe_hint2','Douceur du volet : choisissez le type Wipe dans le bloc transition.'))}</p>`}
             </section>
             ${dskEngine?(dsks.length?`<section class="mx-side-sec" data-sec="dsk" id="mx-side-dsk"${sideSecHidden('dsk')}>${sideKeyerHtml(s,true)}</section>`:''):`<section class="mx-side-sec mx-overlay-box" data-sec="dsk"${sideSecHidden('dsk')}>
                 <span class="mx-preset-section-label">${esc(T('plugin.mixer.side_dsk','Habillage (DSK)'))}</span>
@@ -1204,7 +1237,8 @@ window.MXLPlugins.mixer = (function () {
         const lst=(dskEngine&&!dsks.length)?all.filter(x=>x[0]!=='dsk'):all;
         return keyers.length?lst:lst.filter(x=>x[0]!=='keyers'&&(x[0]!=='outputs'||outs));
     }
-    function sideSecCur(){ const l=sideSections().map(x=>x[0]); return l.includes(sideSec)?sideSec:l[0]; }
+    function sideSecCur(){ if(view==='settings'&&sideSec==='autoon') return 'autoon';     // tab-only page (0.23.81)
+        const l=sideSections().map(x=>x[0]); return l.includes(sideSec)?sideSec:l[0]; }
     // Plusieurs M/E (0.23.79) : l'en-tête du panneau dit CE QUE l'on règle — « M/E k » pour les
     // rubriques qui suivent le M/E du pupitre (Keyers, Sorties : sa matrice, Transitions), « tout le
     // mélangeur » pour les rubriques communes (DSK, Liens, Tally). 1 M/E : rien, écran inchangé.
@@ -1249,7 +1283,7 @@ window.MXLPlugins.mixer = (function () {
     let setZone=null, setFollow=true, setSaved=null, setNavLast='';
     try { const z=JSON.parse(localStorage.getItem('mx-set-zone')||'null'); if(z&&typeof z==='object'&&typeof z.p==='string') setZone=z; } catch (_) {}
     try { setFollow=localStorage.getItem('mx-set-follow')!=='0'; } catch (_) {}
-    const SET_SEC={trans:'transitions', key:'keyers', dsk:'dsk', out:'outputs', links:'links', tally:'tally'};
+    const SET_SEC={trans:'transitions', key:'keyers', dsk:'dsk', out:'outputs', outlist:'outputs', links:'links', autoon:'autoon', tally:'tally'};
     function setMeKeyers(k){ const d=meDoc(k); return (d&&Array.isArray(d.keyers))?d.keyers:(k===1?keyers:[]); }
     function setDsks(){ return (meRaw&&Array.isArray(meRaw.dsks))?meRaw.dsks:dsks; }
     function setOuts(){ return (meRaw&&Array.isArray(meRaw.outputs))?meRaw.outputs:(outs||[]); }
@@ -1268,13 +1302,18 @@ window.MXLPlugins.mixer = (function () {
         else g.push({id:'dsk', label:T('plugin.mixer.set_grp_dsk','Aval'), keys:[{p:'dsk', k:1, lab:'DSK', air:!!(meRaw&&meRaw.overlay_enabled)}]});
         const lkE=!!(meRaw&&Array.isArray(meRaw.links))||lkEngine;
         const os=setOuts();
-        if(os.length) g.push({id:'out', label:T('plugin.mixer.set_grp_out','Sorties'), keys:os.map(o=>({p:'out', o:o.id, me:o.me||1, lab:o.name}))});
-        else if(setMeKeyers(1).length) g.push({id:'out', label:T('plugin.mixer.set_grp_out','Sorties'), keys:MX_OUTPUTS.map(o=>({p:'out', o:o.id, me:1, lab:o.label}))});
+        // Sorties (0.23.81): one key per M/E (its layer × output matrix), then « Liste ↻ » (the output list:
+        // add, rename, remove, source M/E, PVW — mixer-wide, applied by redeploying). An engine without
+        // configurable outputs (fixed PGM / CLEAN) has the M/E 1 matrix only.
+        if(os.length) g.push({id:'out', label:T('plugin.mixer.set_grp_out','Sorties'), keys:Array.from({length:nMes},(_,j)=>({p:'out', me:j+1, lab:'M/E '+(j+1)}))
+            .concat([{p:'outlist', lab:T('plugin.mixer.set_out_list','Liste ↻'), wide:true}])});
+        else if(setMeKeyers(1).length) g.push({id:'out', label:T('plugin.mixer.set_grp_out','Sorties'), keys:[{p:'out', me:1, lab:'M/E 1'}]});
         g.push({id:'all', label:T('plugin.mixer.set_grp_all','Tout le mélangeur'), keys:(lkE?[{p:'links', lab:T('plugin.mixer.set_links','Liens et tables'), wide:true}]:[]).concat(
+            kfEngineOn()?[{p:'autoon', lab:T('plugin.mixer.set_autoon','Allumage auto'), wide:true}]:[],
             [{p:'tally', lab:T('plugin.mixer.sec_tally','Tally'), wide:true}, {p:'struct', lab:T('plugin.mixer.set_struct','Structure ↻'), wide:true}])});
         return g;
     }
-    const setSame=(a,b)=>!!(a&&b&&a.p===b.p&&(a.me||0)===(b.me||0)&&(a.k||0)===(b.k||0)&&String(a.o==null?'':a.o)===String(b.o==null?'':b.o));
+    const setSame=(a,b)=>!!(a&&b&&a.p===b.p&&(a.me||0)===(b.me||0)&&(a.k||0)===(b.k||0));
     // The zone shown: the one chosen (or followed) if it still exists, else KEY 1 of M/E 1, else the first.
     function setZoneCur(){
         const all=[].concat(...setGroups().map(g=>g.keys));
@@ -1282,8 +1321,8 @@ window.MXLPlugins.mixer = (function () {
     }
     function setKeyHtml(z,cur){
         const on=setSame(z,cur), tip=[z.lab].concat(z.air?[T('plugin.mixer.set_air','à l\'antenne')]:[], z.auto?[T('plugin.mixer.set_auto','automatique selon la source')]:[]).join(' · ');
-        return `<button type="button" class="ctl-push ctl-push--nav${z.wide?' ctl-push--nav-wide':''}" data-set-p="${z.p}"${z.me?` data-set-me="${z.me}"`:''}${z.k?` data-set-k="${z.k}"`:''}${z.o!=null?` data-set-o="${esc(z.o)}"`:''}
-            ${on?'aria-current="page" ':''}title="${esc(tip)}" aria-label="${esc(tip)}" onclick="__mx.setGo(${esc(JSON.stringify({p:z.p, me:z.me, k:z.k, o:z.o}))})"><span class="ctl-push__lab">${esc(z.lab)}</span>${
+        return `<button type="button" class="ctl-push ctl-push--nav${z.wide?' ctl-push--nav-wide':''}" data-set-p="${z.p}"${z.me?` data-set-me="${z.me}"`:''}${z.k?` data-set-k="${z.k}"`:''}
+            ${on?'aria-current="page" ':''}title="${esc(tip)}" aria-label="${esc(tip)}" onclick="__mx.setGo(${esc(JSON.stringify({p:z.p, me:z.me, k:z.k}))})"><span class="ctl-push__lab">${esc(z.lab)}</span>${
             z.air?'<span class="ctl-push__air" aria-hidden="true"></span>':''}${z.auto?'<span class="ctl-push__auto" aria-hidden="true">A</span>':''}</button>`;
     }
     function setNavKeysHtml(){
@@ -1306,19 +1345,19 @@ window.MXLPlugins.mixer = (function () {
     // M/E) and trail « M/E 1 › Keyer 1 ».
     function setHead(z){
         const all=T('plugin.mixer.set_grp_all','Tout le mélangeur'), aval=T('plugin.mixer.set_grp_dsk','Aval'), so=T('plugin.mixer.set_grp_out','Sorties');
-        const o=z.p==='out'?(setOuts().find(x=>String(x.id)===String(z.o))||MX_OUTPUTS.find(x=>String(x.id)===String(z.o))||{}):null;
         const r={trans:[T('plugin.mixer.sec_transition','Transition'),'M/E '+z.me],
             key:[T('plugin.mixer.set_keyer','Keyer {n}').replace('{n}',z.k),'M/E '+z.me],
             dsk:[dskEngine?T('plugin.mixer.dsk_name','DSK {n}').replace('{n}',z.k):'DSK',aval],
-            out:[T('plugin.mixer.set_output','Sortie {o}').replace('{o}',o&&(o.name||o.label)||''),so],
-            links:[T('plugin.mixer.set_links','Liens et tables'),all], tally:[T('plugin.mixer.sec_tally','Tally'),all],
+            out:[T('plugin.mixer.set_out_me','Sorties du M/E {k}').replace('{k}',z.me||1),so,'M/E '+(z.me||1)],
+            outlist:[T('plugin.mixer.set_out_list_t','Liste des sorties'),so,T('plugin.mixer.set_out_list','Liste ↻')],
+            links:[T('plugin.mixer.set_links','Liens et tables'),all], autoon:[T('plugin.mixer.set_autoon','Allumage auto'),all], tally:[T('plugin.mixer.sec_tally','Tally'),all],
             struct:[T('plugin.mixer.set_struct_t','Structure'),all]}[z.p]||['',''];
-        const scopeAll=['dsk','links','tally','struct'].includes(z.p);
+        const scopeAll=['dsk','outlist','links','autoon','tally','struct'].includes(z.p);
         const scope=nMes>1?(scopeAll?T('plugin.mixer.side_scope_all','tout le mélangeur'):'M/E '+(z.me||1)):'';
         const tip=scopeAll?T('plugin.mixer.side_scope_all_tip','Ces réglages valent pour tout le mélangeur')
             :T('plugin.mixer.side_scope_me_tip','Ces réglages s\'appliquent au M/E {k}').replace('{k}',z.me||1);
         return `<div class="mx-set-head"><h3 class="mx-set-title">${esc(r[0])}</h3>${scope?`<span class="ctl-bus-lab ctl-bus-lab--tag mx-side-scope${scopeAll?' mx-side-scope--all':''}" data-scope="${scopeAll?'all':z.me}" title="${esc(tip)}">${esc(scope)}</span>`:''}</div>
-            <div class="mx-set-crumb meta" id="mx-set-crumb">${esc(r[1])} › ${esc(r[0])}</div>`;
+            <div class="mx-set-crumb meta" id="mx-set-crumb">${esc(r[1])} › ${esc(r[2]||r[0])}</div>`;
     }
     function setStructHtml(){
         const can=canDo('containers.deploy');
@@ -1330,8 +1369,8 @@ window.MXLPlugins.mixer = (function () {
     function settingsHtml(s){
         const z=setZoneCur(), st=z.p==='struct';
         return `<div class="mx-set">${setNavHtml()}
-            <div class="mx-set-page" id="mx-set-page" data-set-p="${z.p}"${z.p==='out'?` data-out-sel="${esc(z.o)}"`:''}>${setHead(z)}
-                <div class="mx-set-secs"${st?' hidden':''}>${sideSecsHtml(s)}</div>${st?setStructHtml():''}</div></div>`;
+            <div class="mx-set-page" id="mx-set-page" data-set-p="${z.p}">${setHead(z)}
+                <div class="mx-set-secs"${st?' hidden':''}>${sideSecsHtml(s,true)}</div>${st?setStructHtml():''}</div></div>`;
     }
     // Apply a zone to what the sections read (M/E aimed at, section, keyer, DSK). Tab shown only.
     function setApply(z){
@@ -1352,7 +1391,7 @@ window.MXLPlugins.mixer = (function () {
     function setRerender(){ if(meRaw){ state=meView(meRaw,meCur); renderEditor(state); } else if(state) renderEditor(state); }
     function setGo(z){
         if(!z||typeof z.p!=='string') return;
-        setZone={p:z.p}; ['me','k','o'].forEach(f=>{ if(z[f]!=null) setZone[f]=z[f]; });
+        setZone={p:z.p}; ['me','k'].forEach(f=>{ if(z[f]!=null) setZone[f]=z[f]; });
         try { localStorage.setItem('mx-set-zone', JSON.stringify(setZone)); } catch (_) {}
         if(view!=='settings') return;
         setApply(setZoneCur());
@@ -1382,16 +1421,9 @@ window.MXLPlugins.mixer = (function () {
         if(!setFollow||view!=='ops') return;
         const z=deskZone(t); if(z) setGo(z);
     }
-    // Output zone: its column of the matrix outlined, after the (shared) section is drawn.
-    function setMarkOut(){
-        if(view!=='settings') return;
-        const z=setZoneCur(); if(z.p!=='out') return;
-        const o=String(z.o);
-        $all('#mx-set-page [data-out], #mx-set-page [data-out-tally]').forEach(b=>{
-            const d=b.dataset||{}, on=(d.out!=null?String(d.out):String(d.outTally))===o;
-            if(b.classList) b.classList.toggle('mx-out-sel', on);
-        });
-    }
+    // Part of the outputs section shown (0.23.81): in the tab, the M/E page has the matrix only and
+    // « Liste ↻ » the list only (with « PVW basé sur »); the side panel keeps both, as before.
+    function outPart(){ return view==='settings'?(setZoneCur().p==='outlist'?'list':'matrix'):null; }
     // Live state (no full rebuild): the keys' lamps follow, redrawn only when they changed.
     function setNavSync(){
         if(view!=='settings') return;
@@ -1418,12 +1450,13 @@ window.MXLPlugins.mixer = (function () {
     let xpInputs=[];   // noms des entrées, pour la sous-ligne « type · source » (busRefresh les tient à jour)
     function xpSub(k){
         if(k.type==='web') return kTypeLabel(k.type)+(k.url?' · '+k.url:'');
-        const t=kTypeLabel(k.type).replace(/\s*\(.*\)$/,''), src=k.input!=null?(meOf(k.input)?srcName(k.input):`#${k.input+1} ${xpInputs[k.input]||T('plugin.mixer.unwired','non câblé')}`):'';
+        const t=kTypeLabel(k.type).replace(/\s*\(.*\)$/,''), src=k.input!=null?((meOf(k.input)||isBlack(k.input))?srcName(k.input):`#${k.input+1} ${xpInputs[k.input]||T('plugin.mixer.unwired','non câblé')}`):'';
         return src?`${t} · ${src}`:t;
     }
     function sideOutputsHtml(s){
         if(s&&s.inputs) xpInputs=s.inputs;
-        if(outs) return outputsMatrixHtml()+outputsShapeHtml();
+        const part=outPart();
+        if(outs) return part==='list'?outputsPvwHtml(true)+outputsShapeHtml():part==='matrix'?outputsMatrixHtml():outputsMatrixHtml()+outputsShapeHtml();
         if(!keyers.length) return '';
         const th=MX_OUTPUTS.map(o=>`<th scope="col">${esc(o.label)}</th>`).join('');
         const cell=(o,k,i)=>{
@@ -1466,7 +1499,18 @@ window.MXLPlugins.mixer = (function () {
         lkMaxT=c.max_tables||16; lkMaxL=c.max_links||32;
         lkSigLast=lkSig(s);
     }
-    function lkSig(s){ return JSON.stringify([s&&s.tables||null, s&&s.links||null, ((s&&s.outputs)||[]).map(o=>[o.id,o.table_id||null])]); }
+    // The layer types are in it (0.23.81): a follower KEY greyed / noted follows a type changed elsewhere.
+    function lkSig(s){ return JSON.stringify([s&&s.tables||null, s&&s.links||null, ((s&&s.outputs)||[]).map(o=>[o.id,o.table_id||null]),
+        Array.from({length:nMes},(_,j)=>setMeKeyers(j+1).map(x=>x&&x.type)), setDsks().map(x=>x&&x.type)]); }
+    // A KEY bus whose layer reads no key signal (0.23.81): the engine reads `key_input` for a LINEAR layer
+    // only (script.py: _whole_layer_src, _me_lay_srcs, the slice plan) — DVE, luma, chroma, pattern and web
+    // ignore it. Returns {name, type} of that layer, or null (a fill, a linear key, anything else).
+    function lkKeyIdle(b){
+        const k=/^me(\d+)\.k(\d+)\.key$/.exec(b||''), d=/^dsk(\d+)\.key$/.exec(b||'');
+        const lay=k?setMeKeyers(parseInt(k[1],10))[parseInt(k[2],10)-1]:d?setDsks()[parseInt(d[1],10)-1]:null;
+        if(!lay||!lay.type||lay.type==='linear') return null;
+        return {name:k?((nMes>1?'M/E '+k[1]+' ':'')+'KEY '+k[2]):'DSK '+d[1], type:kTypeLabel(lay.type).replace(/\s*\(.*\)$/,'')};
+    }
     // Libellé court d'un bus : « M/E 2 PGM », « K1 FILL » (M/E du pupitre seul), « DSK 1 KEY ».
     function busLabel(b){
         const m=/^me(\d)\.(pgm|pvw)$/.exec(b||''), k=/^me(\d)\.k(\d)\.(fill|key)$/.exec(b||''), d=/^dsk(\d)\.(fill|key)$/.exec(b||'');
@@ -1502,7 +1546,10 @@ window.MXLPlugins.mixer = (function () {
         return `<option value=""${sel==null?' selected':''}>${esc(T('plugin.mixer.lk_table_none','aucune (même source)'))}</option>`
             +lkTables.map(t=>`<option value="${t.id}"${t.id===sel?' selected':''}>${esc(t.name)}</option>`).join('');
     }
-    function lkBusOpts(sel){ return lkBuses.map(b=>`<option value="${esc(b)}"${b===sel?' selected':''}>${esc(busLabel(b))}</option>`).join(''); }
+    // `follower` (0.23.81): a KEY that its layer ignores is greyed (disabled, reason in the label) — except
+    // the one an existing link already follows, which stays selected and keeps working.
+    function lkBusOpts(sel,follower){ return lkBuses.map(b=>{ const idle=follower?lkKeyIdle(b):null;
+        return `<option value="${esc(b)}"${b===sel?' selected':''}${idle&&b!==sel?' disabled':''}>${esc(busLabel(b)+(idle?' — '+T('plugin.mixer.lk_key_idle_opt','sans effet en {t}').replace('{t}',idle.type):''))}</option>`; }).join(''); }
     function lkDraft(id){
         if(!lkDrafts[id]){
             const t=lkTables.find(x=>x.id===id);
@@ -1537,17 +1584,19 @@ window.MXLPlugins.mixer = (function () {
             </div></div>`;
     }
     function lkLinkHtml(L){
+        const idle=lkKeyIdle(L.follower);
         const pp=/\.pgm$/.test(L.leader)&&/\.pgm$/.test(L.follower);
         return `<div class="mx-lk-row mx-lk-link" data-lk-link="${L.id}">
             <select class="ctl-select" onchange="__mx.lkLinkField(${L.id},'leader',this.value)" aria-label="${esc(T('plugin.mixer.lk_leader','Meneur'))}">${lkBusOpts(L.leader)}</select>
             <span class="meta" aria-hidden="true">→</span>
-            <select class="ctl-select" onchange="__mx.lkLinkField(${L.id},'follower',this.value)" aria-label="${esc(T('plugin.mixer.lk_follower','Suiveur'))}">${lkBusOpts(L.follower)}</select>
+            <select class="ctl-select" onchange="__mx.lkLinkField(${L.id},'follower',this.value)" aria-label="${esc(T('plugin.mixer.lk_follower','Suiveur'))}">${lkBusOpts(L.follower,true)}</select>
             <select class="ctl-select" onchange="__mx.lkLinkField(${L.id},'table',this.value)" aria-label="${esc(T('plugin.mixer.lk_table','Table'))}">${lkTableOpts(L.table_id)}</select>
             ${pp?`<select class="ctl-select" onchange="__mx.lkLinkField(${L.id},'auto',this.value)" aria-label="${esc(T('plugin.mixer.lk_auto','AUTO du meneur'))}">${
                 lkAutos.map(a=>`<option value="${a}"${a===L.auto?' selected':''}>${esc(lkAutoLabel(a))}</option>`).join('')}</select>`:''}
             <button type="button" role="switch" class="ctl-push ctl-push--led ctl-push--small" aria-pressed="${L.on?'true':'false'}" onclick="__mx.lkLinkToggle(${L.id})"
                 aria-label="${esc(T('plugin.mixer.lk_on_aria','Lien {n} actif').replace('{n}',L.id))}"><span class="ctl-led"></span>${esc(T('plugin.mixer.lk_chip','LIEN'))}</button>
-            <button type="button" class="ctl-push ctl-push--small" onclick="__mx.lkLinkDel(${L.id})" aria-label="${esc(T('plugin.mixer.lk_link_del','Retirer le lien'))}">✕</button>
+            <button type="button" class="ctl-push ctl-push--small" onclick="__mx.lkLinkDel(${L.id})" aria-label="${esc(T('plugin.mixer.lk_link_del','Retirer le lien'))}">✕</button>${
+            idle?`<span class="meta mx-lk-note" data-lk-note="${L.id}">${esc(T('plugin.mixer.lk_key_idle','sans effet : {k} est en {t}').replace('{k}',idle.name).replace('{t}',idle.type))}</span>`:''}
         </div>`;
     }
     function sideLinksHtml(){
@@ -1555,9 +1604,15 @@ window.MXLPlugins.mixer = (function () {
         const n=lkNew||(lkNew={leader:lkBuses[0]||'', follower:lkBuses[2]||lkBuses[1]||'', table:null, auto:'cut_at_end'});
         const pp=/\.pgm$/.test(n.leader)&&/\.pgm$/.test(n.follower);
         const tabs=lkTables.map(t=>lkTableHtml(t.id)).join('')+(lkDrafts.new?lkTableHtml('new'):'');
-        const outRows=(outs||[]).map(o=>`<label class="mx-k-field mx-lk-out"><span class="ctl-knob-name">${esc(o.name)}</span>
+        const outRow=o=>`<label class="mx-k-field mx-lk-out"><span class="ctl-knob-name">${esc(o.name)}</span>
                 <select class="ctl-select" onchange="__mx.lkOutTable(${o.id},this.value)" aria-label="${esc(T('plugin.mixer.lk_out_aria','Table de la sortie {o}').replace('{o}',o.name))}">${lkTableOpts(o.table_id||null)
-                    .replace(esc(T('plugin.mixer.lk_table_none','aucune (même source)')),esc(T('plugin.mixer.lk_out_none','aucune')))}</select></label>`).join('');
+                    .replace(esc(T('plugin.mixer.lk_table_none','aucune (même source)')),esc(T('plugin.mixer.lk_out_none','aucune')))}</select></label>`;
+        // Several M/E (0.23.81): the outputs grouped under the M/E that feeds them (o.me), in M/E order;
+        // one M/E: the flat list, as before.
+        const outRows=nMes>1
+            ? Array.from({length:nMes},(_,j)=>j+1).map(k=>{ const os=(outs||[]).filter(o=>(o.me||1)===k); return os.length
+                ? `<div class="mx-lk-outs-me" role="group" aria-label="M/E ${k}" data-lk-me="${k}"><span class="mx-lk-outs-me-lab">M/E ${k}</span>${os.map(outRow).join('')}</div>` : ''; }).join('')
+            : (outs||[]).map(outRow).join('');
         return `<span class="mx-preset-section-label">${esc(T('plugin.mixer.lk_tables','Tables'))}</span>
             <p class="meta">${esc(T('plugin.mixer.lk_tables_help','Une ligne = une source et sa remplaçante. Une table sert aux liens et aux sorties.'))}</p>
             ${tabs||`<p class="meta">${esc(T('plugin.mixer.lk_tables_none','Aucune table.'))}</p>`}
@@ -1568,7 +1623,7 @@ window.MXLPlugins.mixer = (function () {
             <div class="mx-lk-row mx-lk-new">
                 <select class="ctl-select" onchange="__mx.lkNewField('leader',this.value)" aria-label="${esc(T('plugin.mixer.lk_leader','Meneur'))}">${lkBusOpts(n.leader)}</select>
                 <span class="meta" aria-hidden="true">→</span>
-                <select class="ctl-select" onchange="__mx.lkNewField('follower',this.value)" aria-label="${esc(T('plugin.mixer.lk_follower','Suiveur'))}">${lkBusOpts(n.follower)}</select>
+                <select class="ctl-select" onchange="__mx.lkNewField('follower',this.value)" aria-label="${esc(T('plugin.mixer.lk_follower','Suiveur'))}">${lkBusOpts(n.follower,true)}</select>
                 <select class="ctl-select" onchange="__mx.lkNewField('table',this.value)" aria-label="${esc(T('plugin.mixer.lk_table','Table'))}">${lkTableOpts(n.table)}</select>
                 ${pp?`<select class="ctl-select" onchange="__mx.lkNewField('auto',this.value)" aria-label="${esc(T('plugin.mixer.lk_auto','AUTO du meneur'))}">${
                     lkAutos.map(a=>`<option value="${a}"${a===n.auto?' selected':''}>${esc(lkAutoLabel(a))}</option>`).join('')}</select>`:''}
@@ -1676,23 +1731,30 @@ window.MXLPlugins.mixer = (function () {
     }
     function outputsMatrixBody(){
         if(!outs.length) return `<span class="mx-preset-section-label">${esc(T('plugin.mixer.out_title','Sorties des keyers'))}</span>
-            <p class="meta">${esc(T('plugin.mixer.me_no_output','Aucune sortie ne prend le M/E {k} : son programme n\'est publié que si une sortie le prend (forme des sorties, plus bas).').replace('{k}',meCur))}</p>`;
+            <p class="meta">${esc((outPart()?T('plugin.mixer.me_no_output_tab','Aucune sortie ne prend le M/E {k} : son programme n\'est publié que si une sortie le prend (Sorties › Liste ↻).')
+                :T('plugin.mixer.me_no_output','Aucune sortie ne prend le M/E {k} : son programme n\'est publié que si une sortie le prend (forme des sorties, plus bas).')).replace('{k}',meCur))}</p>`;
         const th=outs.map(o=>`<th scope="col" title="${esc(o.shm)}">${esc(o.name)}</th>`).join('');
         const rows=keyers.map((k,i)=>outRowHtml(i,k)).join('')+(nMes>1&&meCur!==1?'':dsks.map((k,j)=>outRowHtml(keyers.length+j,k)).join(''));
         const tally=`<tr class="mx-out-tally"><th scope="row"><span class="mx-xp-k">${esc(T('plugin.mixer.out_tally','Tally'))}</span><span class="mx-xp-sub">${esc(T('plugin.mixer.out_tally_sub','compte pour le tally'))}</span></th>${
             outs.map(o=>`<td><button type="button" role="switch" class="ctl-push ctl-push--led ctl-push--small mx-xp" style="--ctl-tone:var(--status-stopped-fg)"
                 data-out-tally="${o.id}" aria-pressed="${o.tally?'true':'false'}" onclick="__mx.outTally(${o.id})"
                 aria-label="${esc(T('plugin.mixer.out_tally_of','{o} compte pour le tally').replace('{o}',o.name))}"><span class="ctl-led"></span></button></td>`).join('')}</tr>`;
-        const pvw=(nMes>1&&meCur!==1)?''
-            :pvwBase==null
-            ? `<p class="meta">${esc(T('plugin.mixer.out_pvw_none','Pas de sortie PVW.'))}</p>`
-            : `<label class="mx-k-field"><span class="ctl-knob-name">${esc(T('plugin.mixer.out_pvw_base','PVW basé sur'))}</span>
-                <select class="ctl-select" id="mx-out-pvw" onchange="__mx.outPvwBase(this.value)" aria-label="${esc(T('plugin.mixer.out_pvw_base','PVW basé sur'))}">${
-                outs.map(o=>`<option value="${o.id}"${o.id===pvwBase?' selected':''}>${esc(o.name)}</option>`).join('')}</select></label>`;
+        const pvw=((nMes>1&&meCur!==1)||outPart())?'':outputsPvwHtml(false);
         return `<span class="mx-preset-section-label">${esc(T('plugin.mixer.out_title','Sorties des keyers'))}</span>
             <p class="meta">${esc(T('plugin.mixer.out_help_multi','Fond, transition et état des couches sont communs ; chaque sortie choisit ses couches.'))}</p>
             <table class="mx-xp-table"><thead><tr><th scope="col">${esc(T('plugin.mixer.out_layer','Couche'))}</th>${th}</tr></thead><tbody>${rows}${tally}</tbody></table>
             ${pvw}`;
+    }
+    // « PVW basé sur »: an output of M/E 1 (the engine takes the PVW from M/E 1 only). `all` (tab list
+    // page, whatever M/E the desk aims at): every M/E 1 output, in a block of its own.
+    function outputsPvwHtml(all){
+        const os=all?(outs||[]).filter(o=>(o.me||1)===1):outs;
+        const h=pvwBase==null
+            ? `<p class="meta">${esc(T('plugin.mixer.out_pvw_none','Pas de sortie PVW.'))}</p>`
+            : `<label class="mx-k-field"><span class="ctl-knob-name">${esc(T('plugin.mixer.out_pvw_base','PVW basé sur'))}</span>
+                <select class="ctl-select" id="mx-out-pvw" onchange="__mx.outPvwBase(this.value)" aria-label="${esc(T('plugin.mixer.out_pvw_base','PVW basé sur'))}">${
+                os.map(o=>`<option value="${o.id}"${o.id===pvwBase?' selected':''}>${esc(o.name)}</option>`).join('')}</select></label>`;
+        return all?`<div class="mx-set-pvw">${h}</div>`:h;
     }
     // FORME (↻) : brouillon local, appliqué par redéploiement.
     function outDraftReset(){ outDraft={list:outs.map(o=>({id:o.id, name:o.name, tally:o.tally, layers:o.layers.slice(), me:o.me||1})), pvw:pvwBase!=null, pvwBase:pvwBase}; }
@@ -1722,7 +1784,6 @@ window.MXLPlugins.mixer = (function () {
     function outputsRender(){
         const el=$('#mx-side-outputs'); if(!el) return;
         el.innerHTML=sideOutputsHtml(null);
-        setMarkOut();
     }
     async function outPost(body){
         if(VMID==null) return false;
@@ -1862,8 +1923,8 @@ window.MXLPlugins.mixer = (function () {
         return `<div class="mx-side-khead"><span class="mx-preset-section-label">${esc(dsk?T('plugin.mixer.side_dsk_pick','DSK'):T('plugin.mixer.side_keyer','Keyer'))}</span>${pick}</div>
             ${legacy?`<p class="meta">${esc(T('plugin.mixer.k_legacy','Le moteur déployé ne connaît qu\'un keyer, sans découpe : redéployez le conteneur pour les keyers linear et luma.'))}</p>`:''}
             ${dskNote}
-            ${dveSurfaceHtml()}
-            ${keyerDetailHtml(s,k,i,legacy)}${kfSideHtml(s,k,i,dsk)}
+            ${''/* the DVE surface was here before 0.23.81: now under the type and sources */}
+            ${keyerDetailHtml(s,k,i,legacy,isDve(k)?dveSurfaceHtml():'')}${kfSideHtml(s,k,i,dsk)}
             ${dsk||k.type==='web'?'':rowPrefsHtml(k,i,legacy,'side')}
             ${tools}${presetsHtml}
             ${(!legacy&&!modern)?`<p class="meta">${esc(T('plugin.mixer.k_presets_stale','Copier/coller et sauvegardes de keyer : redéployez le conteneur.'))}</p>`:''}`;
@@ -2065,7 +2126,10 @@ window.MXLPlugins.mixer = (function () {
         const loops=nMes>1?meLoopSet(meCur):null;
         return Array.from({length:n},(_,i)=>`<option value="${i}"${sel===i?' selected':''}>#${i+1} — ${esc(inputs[i]||T('plugin.mixer.unwired','non câblé'))}</option>`).join('')
             + meOthers(meCur).map(k=>`<option value="me${k}"${sel==='me'+k?' selected':''}>${esc(T('plugin.mixer.me_src_opt','M/E {k} — programme').replace('{k}',k))}${
-                loops.has(k)?' ('+esc(T('plugin.mixer.me_loop_tip','fermerait une boucle entre M/E'))+')':''}</option>`).join('');
+                loops.has(k)?' ('+esc(T('plugin.mixer.me_loop_tip','fermerait une boucle entre M/E'))+')':''}</option>`).join('')
+            // Black: what a link or a table can set (the select must SAY it, not fall back to #1), and a
+            // choice by hand too — the engine takes "black" for a fill or a key (_parse_src).
+            + `<option value="black"${isBlack(sel)?' selected':''}>${esc(T('plugin.mixer.src_black','Noir'))}</option>`;
     }
     // Durée en ms ↔ « s:ii » (secondes:images) à la cadence du mélangeur. Saisie : « 1:12 », ou un
     // nombre seul = des IMAGES (convention des pupitres). Sans cadence connue : des ms.
@@ -2125,23 +2189,137 @@ window.MXLPlugins.mixer = (function () {
         return `<button type="button" role="switch" class="ctl-push ctl-push--led ctl-push--small mx-kf-chip" data-kact="kfon" data-k="${i}"
             aria-pressed="${k.follow?'true':'false'}" title="${esc(tip)}" aria-label="${esc(tip)}"><span class="ctl-led"></span>${esc(T('plugin.mixer.kf_chip','AUTO'))}</button>`;
     }
+    // 0.23.81 (Cyril, 29/11): the rule is set on its own page, « Allumage auto » (Tout le mélangeur) —
+    // with 20 inputs and several M/E the list did not fit in a keyer page. Here only a reminder when a
+    // rule is on, and the way to that page on this layer.
     function kfSideHtml(s,k,i,dsk){
         if(!k||k.follow===undefined) return '';
-        const me=dsk?1:meCur, sel=new Set((k.follow_sources||[]).map(String));
-        const items=srcItems(s,me);
-        const btns=items.map(it=>{
-            const v=String(it.v), lab=srcName(it.v), wired=Number.isInteger(it.v)?(xpInputs[it.v]||''):'';
-            return `<button type="button" role="switch" class="ctl-push ctl-push--led ctl-push--small" data-kact="kfsrc" data-k="${i}" data-v="${esc(v)}"
-                aria-pressed="${sel.has(v)?'true':'false'}" title="${esc(wired?lab+' '+wired:lab)}"><span class="ctl-led"></span>${esc(lab)}</button>`;
-        }).join('');
-        const help=dsk?T('plugin.mixer.kf_help_dsk','Quand la source du fond PGM du M/E 1 change : ce DSK s’allume si elle est cochée, s’éteint sinon — au CUT sur la même image, avec l’AUTO ou la T-barre. Un geste à la main tient jusqu’au prochain changement.')
-            :T('plugin.mixer.kf_help','Quand la source du fond PGM change : ce keyer s’allume si elle est cochée, s’éteint sinon — au CUT sur la même image, avec l’AUTO ou la T-barre. Un geste à la main tient jusqu’au prochain changement.');
-        return `<div class="mx-k-row mx-kf"><span class="mx-preset-section-label">${esc(T('plugin.mixer.kf_title','Automatique selon la source'))}</span>
-                <button type="button" role="switch" class="ctl-push ctl-push--led ctl-push--small" data-kact="kfon" data-k="${i}" aria-pressed="${k.follow?'true':'false'}"><span class="ctl-led"></span>${esc(T('plugin.mixer.kf_on','Actif'))}</button></div>
-            <div class="mx-k-row mx-kf-srcs" role="group" aria-label="${esc(T('plugin.mixer.kf_sources','Sources qui l’allument'))}">${btns}</div>
-            <p class="meta">${esc(help)}</p>`;
+        const me=dsk?1:meCur, n=dsk?i-keyers.length+1:i+1, live=autoLive(k);
+        return `<div class="mx-k-row mx-kf-remind">${live?`<span class="meta" data-kf-remind="${i}">${esc(T('plugin.mixer.auto_remind','Allumage auto : actif · {s}').replace('{s}',autoSummary(k,me)))}</span>`:''}
+                <button type="button" class="ctl-push ctl-push--small" data-auto-open="${dsk?'d':'k'}${n}" onclick="__mx.autoOpen(${me},${dsk?1:0},${n})">${esc(live?T('plugin.mixer.auto_edit','Modifier…'):T('plugin.mixer.auto_link','Allumage auto…'))}</button></div>`;
     }
-    function kfSig(){ return JSON.stringify(layers.map(k=>[k.follow===undefined?null:!!k.follow,(k.follow_sources||[]).map(String)])); }
+    // ─── ALLUMAGE AUTO (0.23.81) : one page for every keyer of every M/E and the DSKs ─────────────
+    // Left, the layers with a one-line summary of their rule; right, the rule of the one selected:
+    // active, trigger (its M/E's PGM background, another M/E's, or the sources on air), mode (on when
+    // listed / on except when listed) and the sources — a grid of catalogue keys with a filter and
+    // Tout / Aucun / Inverser (they act on the keys the filter shows), made for 20 inputs and more.
+    let autoSel=null, autoFilter='', autoSigLast='';
+    try { const a=JSON.parse(localStorage.getItem('mx-auto-sel')||'null'); if(a&&typeof a==='object'&&a.n) autoSel=a; } catch (_) {}
+    const autoLive=l=>!!(l&&l.follow&&(l.follow_sources||[]).length);
+    function kfEngineOn(){ return setMeKeyers(1).concat(setDsks()).some(k=>k&&k.follow!==undefined); }
+    function autoLayers(){
+        const out=[];
+        for(let k=1;k<=nMes;k++) setMeKeyers(k).forEach((x,i)=>out.push({me:k, d:false, n:i+1, lay:x, name:(nMes>1?'M/E '+k+' · ':'')+'KEY '+(i+1)}));
+        setDsks().forEach((x,j)=>out.push({me:1, d:true, n:j+1, lay:x, name:'DSK '+(j+1)}));
+        return out.filter(x=>x.lay&&x.lay.follow!==undefined);
+    }
+    const autoSame=(x,z)=>!!(x&&z&&x.me===z.me&&!!x.d===!!z.d&&x.n===z.n);
+    function autoCur(){ const all=autoLayers(); return all.find(x=>autoSame(x,autoSel))||all[0]||null; }
+    // « #3, #7 », « sauf #1, #2 », « M/E 2 : #3 », « à l'antenne : #5 », or « — » (no rule on).
+    function autoSummary(l,me,off){
+        if(!(l&&(l.follow_sources||[]).length)) return '—';
+        if(off&&!l.follow) return T('plugin.mixer.auto_sum_off','coupée · {s}').replace('{s}',autoSummary(Object.assign({},l,{follow:true}),me));
+        if(!autoLive(l)) return '—';
+        const list=l.follow_sources.map(srcName).join(', ');
+        const body=l.follow_mode==='exclude'?T('plugin.mixer.auto_sum_except','sauf {s}').replace('{s}',list):list;
+        const t=l.follow_trigger||'own', m=/^me:(\d+)$/.exec(t);
+        if(t==='on_air') return T('plugin.mixer.auto_sum_air','à l\'antenne : {s}').replace('{s}',body);
+        if(m&&parseInt(m[1],10)!==me) return T('plugin.mixer.auto_sum_me','M/E {k} : {s}').replace('{k}',m[1]).replace('{s}',body);
+        return body;
+    }
+    function autoSig(){ return JSON.stringify(autoLayers().map(x=>[x.me,x.d,x.n,!!x.lay.follow,(x.lay.follow_sources||[]).map(String),x.lay.follow_trigger||'',x.lay.follow_mode||''])); }
+    function autoSrcItems(x){
+        const s=state||{}, n=busN(s), inputs=s.inputs||[];
+        return Array.from({length:n},(_,i)=>({v:i, lab:'#'+(i+1), sub:inputs[i]||''}))
+            .concat(meOthers(x.me).map(k=>({v:'me'+k, lab:'M/E '+k, sub:T('plugin.mixer.auto_src_prog','programme')})))
+            .concat([{v:'black', lab:T('plugin.mixer.src_black','Noir'), sub:''}]);
+    }
+    function autoSecHtml(){
+        const all=autoLayers(), x=autoCur();
+        if(!x) return `<p class="meta">${esc(T('plugin.mixer.auto_none','Aucun keyer ni DSK.'))}</p>`;
+        const l=x.lay, trg0=l.follow_trigger||'own', trg=trg0==='me:'+x.me?'own':trg0, mode=l.follow_mode||'include', sel=new Set((l.follow_sources||[]).map(String));
+        const list=all.map(y=>`<button type="button" class="ctl-push ctl-push--row" data-auto-item="${y.d?'d':'k'}${y.n}" data-auto-me="${y.me}" aria-pressed="${autoSame(y,x)?'true':'false'}"
+                onclick="__mx.autoPick(${y.me},${y.d?1:0},${y.n})"><span class="ctl-push__lab"><span class="ctl-led${autoLive(y.lay)?' on':''}" data-auto-lamp aria-hidden="true"></span>${esc(y.name)}</span><span class="ctl-push__sub${autoLive(y.lay)?'':' ctl-push__sub--off'}">${esc(autoSummary(y.lay,y.me,true))}</span></button>`).join('');
+        const radio=(grp,v,lab,on)=>`<button type="button" role="radio" class="ctl-push ctl-push--led ctl-push--small" data-auto-${grp}="${esc(v)}" aria-checked="${on?'true':'false'}" aria-pressed="${on?'true':'false'}"
+                onclick="__mx.autoSet('${grp}','${esc(v)}')"><span class="ctl-led"></span>${esc(lab)}</button>`;
+        const trgs=[['own',x.d?T('plugin.mixer.auto_trg_own_dsk','Fond PGM du M/E 1'):T('plugin.mixer.auto_trg_own','Fond PGM de son M/E')]]
+            .concat(Array.from({length:nMes},(_,j)=>j+1).filter(k=>k!==x.me).map(k=>['me:'+k,T('plugin.mixer.auto_trg_me','Fond PGM du M/E {k}').replace('{k}',k)]))
+            .concat([['on_air',T('plugin.mixer.auto_trg_air','Sources à l\'antenne')]]);
+        const f=autoFilter.trim().toLowerCase();
+        const keys=autoSrcItems(x).map(it=>{ const v=String(it.v), hay=(it.lab+' '+it.sub).toLowerCase();
+            return `<button type="button" role="switch" class="ctl-push ctl-push--led ctl-push--src" data-auto-src="${esc(v)}" data-auto-hay="${esc(hay)}" aria-pressed="${sel.has(v)?'true':'false'}"${f&&!hay.includes(f)?' hidden':''}
+                title="${esc(it.sub?it.lab+' '+it.sub:it.lab)}" onclick="__mx.autoSrc('${esc(v)}')"><span class="ctl-led"></span><span class="ctl-push__lab">${esc(it.lab)}</span>${it.sub?`<span class="ctl-push__sub">${esc(it.sub)}</span>`:''}</button>`; }).join('');
+        const help=trg==='on_air'?T('plugin.mixer.auto_help_air','Les sources à l\'antenne : ce que compte le tally rouge, ré-entrées comprises, pris là où vont les transitions en cours. Une couche réglée ainsi n\'y compte jamais : elle ne peut pas s\'allumer elle-même.')
+            :/^me:/.test(trg)?T('plugin.mixer.auto_help_me','Au CUT du M/E surveillé : sur la même image ; à son AUTO : la couche fait son AUTO sur le temps qui reste ; à sa T-barre : quand elle est validée.')
+            :T('plugin.mixer.auto_help_own','Au CUT : sur la même image ; à l\'AUTO ou à la T-barre : avec la transition.');
+        return `<div class="mx-auto">
+            <div class="mx-auto-list" role="group" aria-label="${esc(T('plugin.mixer.auto_list','Keyers et DSK'))}">${list}</div>
+            <div class="mx-auto-rule" data-auto-cur="${x.d?'d':'k'}${x.n}" data-auto-me="${x.me}">
+                <div class="mx-k-row"><span class="mx-preset-section-label">${esc(x.name)}</span>
+                    <button type="button" role="switch" class="ctl-push ctl-push--led ctl-push--small" data-auto-on aria-pressed="${l.follow?'true':'false'}" onclick="__mx.autoSet('on')"><span class="ctl-led"></span>${esc(T('plugin.mixer.kf_on','Actif'))}</button></div>
+                <div class="mx-k-row" role="radiogroup" aria-label="${esc(T('plugin.mixer.auto_trigger','Déclencheur'))}"><span class="ctl-knob-name">${esc(T('plugin.mixer.auto_trigger','Déclencheur'))}</span>${trgs.map(([v,lab])=>radio('trigger',v,lab,trg===v)).join('')}</div>
+                <div class="mx-k-row" role="radiogroup" aria-label="${esc(T('plugin.mixer.auto_mode','Mode'))}"><span class="ctl-knob-name">${esc(T('plugin.mixer.auto_mode','Mode'))}</span>${
+                    radio('mode','include',T('plugin.mixer.auto_mode_inc','Allumé si la source est cochée'),mode==='include')}${radio('mode','exclude',T('plugin.mixer.auto_mode_exc','Allumé sauf si la source est cochée'),mode==='exclude')}</div>
+                <div class="mx-k-row mx-auto-tools">
+                    <input type="search" class="mx-auto-filter" data-auto-filter value="${esc(autoFilter)}" placeholder="${esc(T('plugin.mixer.auto_filter','Filtrer : n° ou nom'))}"
+                        aria-label="${esc(T('plugin.mixer.auto_filter','Filtrer : n° ou nom'))}" oninput="__mx.autoFilterSet(this.value)">
+                    <button type="button" class="ctl-push ctl-push--small" onclick="__mx.autoBulk('all')">${esc(T('plugin.mixer.auto_all','Tout'))}</button>
+                    <button type="button" class="ctl-push ctl-push--small" onclick="__mx.autoBulk('none')">${esc(T('plugin.mixer.auto_nothing','Aucun'))}</button>
+                    <button type="button" class="ctl-push ctl-push--small" onclick="__mx.autoBulk('invert')">${esc(T('plugin.mixer.auto_invert','Inverser'))}</button></div>
+                <div class="mx-auto-srcs" role="group" aria-label="${esc(T('plugin.mixer.kf_sources','Sources qui l’allument'))}">${keys}</div>
+                <p class="meta">${esc(help)} ${esc(T('plugin.mixer.auto_help_hand','Un geste à la main tient jusqu\'au prochain changement ; une règle activée ou changée agit au changement suivant.'))}</p>
+            </div></div>`;
+    }
+    function autoRender(){ const el=$('#mx-side-autoon'); if(el) el.innerHTML=autoSecHtml(); autoSigLast=autoSig(); }
+    function autoPick(me,d,n){
+        autoSel={me, d:!!d, n}; try { localStorage.setItem('mx-auto-sel', JSON.stringify(autoSel)); } catch (_) {}
+        autoRender();
+    }
+    function autoOpen(me,d,n){
+        autoSel={me, d:!!d, n}; try { localStorage.setItem('mx-auto-sel', JSON.stringify(autoSel)); } catch (_) {}
+        setGo({p:'autoon'});                       // the page lives in the Réglages tab (0.23.81)
+        if(view!=='settings') setView('settings');
+    }
+    function autoRoute(x){ return x.d?[`dsk/${x.n}/follow`,{}]:(x.me===1?['keyer/follow',{keyer:x.n}]:[`me/${x.me}/keyer/follow`,{idx:x.n-1}]); }
+    async function autoPost(x,body){
+        if(VMID==null) return;
+        const [p,b]=autoRoute(x);
+        try{
+            const r=await fetch(`/api/containers/${VMID}/plugin/${p}`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(Object.assign({},b,body))});
+            if(!r.ok){ let j={}; try { j=await r.json(); } catch (_) {} throw new Error(engineErr(j,r.status)); }
+            clearError();
+        }catch(e){ showError(T('plugin.mixer.auto_err','Allumage auto : {msg}').replace('{msg}', e.message)); }
+        fetchState({fullRebuild:false});
+    }
+    function autoSrcVal(raw){ return /^\d+$/.test(raw)?parseInt(raw,10):raw; }
+    function autoSet(what,v){
+        const x=autoCur(); if(!x) return;
+        const l=x.lay;
+        if(what==='on'){ l.follow=!l.follow; autoRender(); kfRefresh(); return autoPost(x,{on:l.follow}); }
+        if(what==='trigger'){ l.follow_trigger=v; autoRender(); return autoPost(x,{trigger:v}); }
+        if(what==='mode'){ l.follow_mode=v; autoRender(); return autoPost(x,{mode:v}); }
+    }
+    function autoSrc(raw){
+        const x=autoCur(); if(!x) return;
+        const l=x.lay, has=(l.follow_sources||[]).map(String).includes(raw), v=autoSrcVal(raw);
+        l.follow_sources=has?l.follow_sources.filter(y=>String(y)!==raw):(l.follow_sources||[]).concat([v]);
+        autoRender(); autoPost(x,has?{remove:v}:{add:v});
+    }
+    // Tout / Aucun / Inverser: on the keys the filter shows (all of them without a filter).
+    function autoBulk(how){
+        const x=autoCur(); if(!x) return;
+        const l=x.lay, f=autoFilter.trim().toLowerCase(), shown=autoSrcItems(x).filter(it=>!f||(it.lab+' '+it.sub).toLowerCase().includes(f)).map(it=>String(it.v));
+        const cur=new Set((l.follow_sources||[]).map(String));
+        shown.forEach(v=>{ if(how==='all') cur.add(v); else if(how==='none') cur.delete(v); else if(cur.has(v)) cur.delete(v); else cur.add(v); });
+        const order=autoSrcItems(x).map(it=>String(it.v)), list=order.filter(v=>cur.has(v)).map(autoSrcVal);
+        l.follow_sources=list; autoRender(); autoPost(x,{sources:list});
+    }
+    function autoFilterSet(v){
+        autoFilter=String(v||'');
+        const f=autoFilter.trim().toLowerCase();
+        $all('[data-auto-src]').forEach(b=>{ b.hidden=!!f&&!String(b.dataset.autoHay||'').includes(f); });
+    }
+    function kfSig(){ return JSON.stringify(layers.map(k=>[k.follow===undefined?null:!!k.follow,(k.follow_sources||[]).map(String),k.follow_trigger||'',k.follow_mode||''])); }
     function keyerRowsHtml(rows,n){
         return rows.length?`<div class="mx-keyer-rows">${rows.map(r=>busRowHtml(r,n)).join('')}</div>`:'';
     }
@@ -2253,7 +2431,8 @@ window.MXLPlugins.mixer = (function () {
             clearError();
         }catch(e){ showError(T('plugin.mixer.dsk_err','DSK : {msg}').replace('{msg}', e.message)); }
     }
-    function keyerDetailHtml(s,k,i,legacy){
+    // `surf` (0.23.81): the DVE placement surface, put AFTER the type and the sources (they stay on top).
+    function keyerDetailHtml(s,k,i,legacy,surf){
         const n=i+1, lin=k.type==='linear', cut=k.type!=='dve';
         const typeSel=legacy?'':`<label class="mx-k-field"><span class="ctl-knob-name">${esc(T('plugin.mixer.k_type','Type'))}</span><select class="ctl-select" data-kact="type" data-k="${i}" aria-label="${esc(T('plugin.mixer.k_type_of','Type du keyer {n}').replace('{n}',n))}">${
             keyerTypesAvail().map(t=>`<option value="${t.v}"${k.type===t.v?' selected':''}>${esc(T(t.k,t.fb))}</option>`).join('')}</select></label>`;
@@ -2274,7 +2453,8 @@ window.MXLPlugins.mixer = (function () {
                                     kKnob(i,'key','gain',T('plugin.mixer.k_gain','Gain'),0.1,20,0.1,k.gain,1),
             invertBtn]:k.type==='chroma'?keyerChromaHtml(k,i,invertBtn):k.type==='pattern'?keyerPatternHtml(k,i,invertBtn):[invertBtn]):[];
         return `<div class="mx-keyer-detail" data-k="${i}">
-            <div class="mx-k-row">${typeSel}${fill}${key}</div>
+            <div class="mx-k-row">${typeSel}${fill}${key}</div>${surf?`
+            ${surf}`:''}
             ${web?webLayerHtml(k,i):''}
             <div class="mx-k-row mx-k-knobs">${fly.join('')}</div>
             ${mask.length?`<div class="mx-k-row mx-k-knobs"><span class="mx-preset-section-label">${esc(T('plugin.mixer.k_mask','Masque'))}</span>${mask.join('')}</div>`:''}
@@ -2439,7 +2619,7 @@ window.MXLPlugins.mixer = (function () {
             k.pattern_border_color=String(v||'').toLowerCase(); await keyerPost('pattern',{keyer:i+1, pattern_border_color:k.pattern_border_color});
             return;
         }
-        const n=meOf(v)?String(v):parseInt(v,10), body={keyer:i+1}; k[act]=n; body[act]=n;
+        const n=(meOf(v)||isBlack(v))?String(v):parseInt(v,10), body={keyer:i+1}; k[act]=n; body[act]=n;
         busRefresh(state||{});
         await keyerPost('input', body);
     }
@@ -2530,12 +2710,6 @@ window.MXLPlugins.mixer = (function () {
         else if(act==='recall') keyerPresetRecall(i, el&&el.dataset.name);
         else if(act==='pdelete') keyerPresetDelete(el&&el.dataset.name);
         else if(act==='kfon'){ k.follow=!k.follow; kfRefresh(); keyerPost('follow',{keyer:i+1, on:k.follow}); }
-        else if(act==='kfsrc'){
-            const raw=el&&el.dataset.v; if(raw==null) return;
-            const v=/^\d+$/.test(raw)?parseInt(raw,10):raw, has=(k.follow_sources||[]).map(String).includes(raw);
-            k.follow_sources=has?k.follow_sources.filter(x=>String(x)!==raw):(k.follow_sources||[]).concat([v]);
-            renderSideKeyer(); keyerPost('follow',has?{keyer:i+1, remove:v}:{keyer:i+1, add:v});
-        }
     }
     // Puces AUTO et interrupteurs du ⚙ (0.23.78) : état allumé, sans refaire la page.
     function kfRefresh(){ layers.forEach((k,i)=>{ $all(`[data-kact="kfon"][data-k="${i}"]`).forEach(b=>b.setAttribute('aria-pressed',k.follow?'true':'false')); }); }
@@ -2818,6 +2992,7 @@ window.MXLPlugins.mixer = (function () {
         if(JSON.stringify([s.outputs||null, s.pvw_base===undefined?0:s.pvw_base])!==lastOutputs){ outputsFromState(s); outputsRender(); }
         // Liens et tables (0.23.77) changés ailleurs (macro, autre poste) : rubrique et puces LIEN suivent.
         if(lkSig(s)!==lkSigLast){ linksFromState(s); linksRender(); linkChipsRender(); }
+        if(autoSigLast&&autoSig()!==autoSigLast) autoRender();       // a rule changed elsewhere (another M/E, a macro)
         if(s.next_targets){ targets=targetsFromState(s.next_targets); targetsApplyToUi(); }
         dskEnabled=!!s.overlay_enabled; dskRefreshUi(); tbarSyncWithState(s);
     }
@@ -2828,10 +3003,13 @@ window.MXLPlugins.mixer = (function () {
         // Deux sources, toutes deux côté ORCHESTRATEUR : ce qui est enregistré pour ce
         // conteneur, et la liste des niveaux du site. Chargées une fois, gardées ensuite —
         // `renderEditor` peut rejouer, elles ne rebougeront pas sous les doigts.
+        // 0.23.81 (ticket custom-9da1bf88c4): the cache belongs to ONE mixer — `mount` empties it, and a
+        // reply that comes back once another mixer is on screen is dropped, never shown there.
         try {
             if (tallyCfg === null) {
-                const r = await fetch(`/api/containers/${VMID}/plugin_config`);
-                if (r.ok) tallyCfg = (await r.json()).params || {};
+                const v = VMID;
+                const r = await fetch(`/api/containers/${v}/plugin_config`);
+                if (r.ok){ const p = (await r.json()).params || {}; if (v === VMID && tallyCfg === null) tallyCfg = p; }
             }
             if (tallyNiveaux === null) {
                 const r = await fetch('/api/tally/levels');
@@ -2847,7 +3025,9 @@ window.MXLPlugins.mixer = (function () {
     }
 
     async function tallyMonter(){
+        const v = VMID;
         await tallyCharger();
+        if (v !== VMID) return;                          // another mixer is on screen now (0.23.81)
         if (!EL || !$('#mx-tally-levels')) return;      // la page a été refaite entre-temps
         const c = tallyCfg || {};
         const em = $$('#mx-tally-emit'), fo = $$('#mx-tally-force');
@@ -2918,30 +3098,35 @@ window.MXLPlugins.mixer = (function () {
         clearTimeout(tallyTimers[cle]);
         // Une liste s'édite par gestes SUCCESSIFS. Sans regroupement, trois niveaux choisis
         // coup sur coup partiraient en trois requêtes concurrentes.
-        tallyTimers[cle] = setTimeout(() => tallyPoster(cle, valeur, 6), 400);
+        // 0.23.81: the target is the mixer on screen NOW, captured — a write never lands on the next one.
+        const v = VMID;
+        tallyPending[cle] = {valeur, vmid: v};
+        tallyTimers[cle] = setTimeout(() => { delete tallyTimers[cle]; delete tallyPending[cle]; tallyPoster(cle, valeur, 6, v); }, 400);
     }
 
-    async function tallyPoster(cle, valeur, reste){
+    async function tallyPoster(cle, valeur, reste, vmid){
+        const mine = () => vmid === VMID;                // still the mixer on screen?
         try {
-            const r = await fetch(`/api/containers/${VMID}/plugin_config`, {
+            const r = await fetch(`/api/containers/${vmid}/plugin_config`, {
                 method:'POST', headers:{'Content-Type':'application/json'},
                 body: JSON.stringify({params:{[cle]: valeur}}),
             });
             // 409 = un déploiement occupe la place. Ces trois clés n'en déclenchent aucun,
             // mais un autre réglage de la page peut en avoir un en vol : on réessaie.
-            if (r.status === 409 && reste > 0){ setTimeout(() => tallyPoster(cle, valeur, reste-1), 700); return; }
+            if (r.status === 409 && reste > 0){ setTimeout(() => tallyPoster(cle, valeur, reste-1, vmid), 700); return; }
             if (!r.ok){
                 TOAST(T('plugin.mixer.tally_echec','Échec : HTTP {c}').replace('{c}', r.status));
+                if (!mine()) return;      // another mixer is on screen: its state is not ours to touch
                 tallyCfg = null;          // l'écran doit remontrer ce qui est VRAIMENT enregistré
                 tallyEnVol.delete(cle);
                 tallyMonter();
                 return;
             }
             TOAST(T('plugin.mixer.tally_ok','Réglage appliqué'));
-            tallyEnVol.delete(cle);
+            if (mine()) tallyEnVol.delete(cle);
         } catch(e){
             TOAST(T('plugin.mixer.tally_echec','Échec : HTTP {c}').replace('{c}', e.message));
-            tallyEnVol.delete(cle);
+            if (mine()) tallyEnVol.delete(cle);
         }
     }
 
@@ -3151,7 +3336,7 @@ window.MXLPlugins.mixer = (function () {
         $all('[data-mode]').forEach(b=>{const a=b.dataset.mode===preset.mode; b.classList.toggle('active',a); b.setAttribute('aria-checked',a?'true':'false');});
         wipeVisibility(preset.mode);
         wipeIconsLight();
-        const dm=$('#mx-dirmodes'); if(dm) dm.innerHTML=dirModesHtml(preset.wipe.reverse,preset.wipe.alternate,m=>`data-dirmode="${m}" onclick="__mx.dirModeSet('${m}')"`);
+        $all('#mx-dirmodes, [data-set-dirmodes]').forEach(dm=>{ dm.innerHTML=dirModesHtml(preset.wipe.reverse,preset.wipe.alternate,m=>`data-dirmode="${m}" onclick="__mx.dirModeSet('${m}')"`); });
         Object.keys(wipeKnobs).forEach(f=>{ try{ wipeKnobs[f].set(preset.wipe[f]); }catch(_){} });
         const sy=$('#mx-wipe-sym'); if(sy) sy.setAttribute('aria-pressed',preset.wipe.symmetry?'true':'false');
         const bc=$('#mx-wipe-bcolor'); if(bc&&!userIsEditing()) bc.value=String(preset.wipe.border_color||'#ffffff').toLowerCase();
@@ -3344,7 +3529,9 @@ window.MXLPlugins.mixer = (function () {
     }
     // La sélection de la surface suit la couche affichée au panneau (référence = elle).
     function dveSync(){
-        const S=_dve, i=dveShown(); if(!S||!isDve(layers[i])||S.primaire===i) return;
+        const S=_dve, i=dveShown(); if(!S) return;
+        if(!isDve(layers[i])){ S.vider(); return; }      // 0.23.81: no DVE on the page, nothing selected
+        if(S.primaire===i) return;
         if(S.sel.includes(i)) S.primaire=i; else { S.sel=[i]; S.primaire=i; }
     }
     // …et le panneau suit la référence de la surface (après le geste, jamais pendant).
@@ -3378,6 +3565,9 @@ window.MXLPlugins.mixer = (function () {
             if(tb&&!tb._dveBound){ tb._dveBound=true; dveToolbar(tb); }
         });
         if(!dveUnbind) dveUnbind=dveKeys();
+        // No surface on the page (the layer shown is not a DVE): nothing stays selected, so no key,
+        // paste or « select all » can move a DVE that is not on screen.
+        if(!$all('.mx-dve').length){ S.vider(); return; }
         dveSync(); dveDraw();
     }
     function dveReset(){
@@ -3592,7 +3782,8 @@ window.MXLPlugins.mixer = (function () {
     async function configCall(body){ if(VMID==null) return; try{const r=await fetch(`/api/containers/${VMID}/control/config`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}); if(!r.ok) throw new Error('HTTP '+r.status); clearError();}catch(e){showError("Config : "+e.message);} }
     // Durée de l'AUTO : M/E 1 = réglage persisté par l'orchestrateur ; M/E k = le moteur (/config {me}),
     // persistée avec son document (delays.mes) — 0.23.76.
-    function dissolveMsCommit(){ const el=$('#mx-dissolve-ms'); const v=parseDur(el&&el.value); if(el&&frameRate) el.value=fmtDur(v); if(nMes>1&&meCur!==1) mxCall('config',{dissolve_ms:v},{fullRebuild:false}); else configCall({dissolve_ms:v}); }
+    function dissolveMsCommit(src){ const el=(src&&src.value!=null)?src:$('#mx-dissolve-ms'); const v=parseDur(el&&el.value);
+        $all('#mx-dissolve-ms, [data-set-dur]').forEach(x=>{ if(x&&x!==el) x.value=frameRate?fmtDur(v):String(v); }); if(el&&frameRate) el.value=fmtDur(v); if(nMes>1&&meCur!==1) mxCall('config',{dissolve_ms:v},{fullRebuild:false}); else configCall({dissolve_ms:v}); }
     function clickPgm(i){ mxCall('pgm',{input:i},{fullRebuild:false}); }
     function clickPvw(i){ mxCall('pvw',{input:i},{fullRebuild:false}); }
     async function keyerCut(){ keyer.active=!keyer.active; keyerRefreshActiveUi(); keyerStripRefresh(); if(VMID==null) return; try{const r=await fetch(`/api/containers/${VMID}/plugin/keyer/active`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(meBody('keyer/active',{active:keyer.active}))}); if(!r.ok) throw new Error('HTTP '+r.status); clearError();}catch(e){showError("Toggle keyer : "+e.message);} }
@@ -3625,6 +3816,9 @@ window.MXLPlugins.mixer = (function () {
             const v=window.t(n.dataset.i18n);
             if(v && v!==n.dataset.i18n) n.textContent=v;
         });
+        // Tally (0.23.81): the cache read by tallyMonter is per mixer — forget the previous one, or the
+        // switches of the mixer opened first show on every mixer opened after it (tab or panel alike).
+        tallyCfg=null; tallyCtl=null; tallyEnVol.clear();
         setupPending=false; setupParams=null; setupHost=(inst&&inst.hostname)||''; wizRoot=null; wizApi=null; setupBanner=null;
         fetchState({fullRebuild:true}).then(()=>{ eventsStart(); setupCheck(); });
         pollTimer=setInterval(()=>fetchState({fullRebuild:false}),2000);
@@ -3632,7 +3826,10 @@ window.MXLPlugins.mixer = (function () {
     function unmount(){
         if(pollTimer){clearInterval(pollTimer); pollTimer=null;}
         eventsStop();
-        Object.keys(tallyTimers).forEach(k=>clearTimeout(tallyTimers[k]));
+        // A tally write still in its 400 ms window is SENT, not dropped — to the mixer it was made on
+        // (vmid captured by tallySet), never to the one mounted next (0.23.81).
+        Object.keys(tallyTimers).forEach(k=>{ clearTimeout(tallyTimers[k]); delete tallyTimers[k];
+            const p=tallyPending[k]; delete tallyPending[k]; if(p) tallyPoster(k, p.valeur, 6, p.vmid); });
         dskPreviewStop(); if(tbarCtl){ try{ tbarCtl.destroy(); }catch(_){} tbarCtl=null; }
         if(busRO){ try{ busRO.disconnect(); }catch(_){} busRO=null; }
         Object.values(wipeKnobs).forEach(c=>{ try{ c.destroy(); }catch(_){} }); wipeKnobs={};
@@ -3683,6 +3880,7 @@ window.MXLPlugins.mixer = (function () {
         refresh:()=>fetchState(),
         // Changement d'un champ de keyer (type, input, key_input, ccolor) : même chemin que les champs.
         keyerField:(i,act,v)=>keyerSelect(i,act,v),
+        autoOpen, autoPick, autoSet, autoSrc, autoBulk, autoFilterSet,
         // Geste de keyer par son nom (onair, auto, clean, edit, rowfill, rowkey, copy, paste, psave,
         // recall, pdelete, cswatch, pshape) : même chemin que les boutons — pour un pupitre ou un raccourci.
         keyerAct:(i,act,name,v)=>keyerButton(i,act,{dataset:{name,v},setAttribute(){}})};
