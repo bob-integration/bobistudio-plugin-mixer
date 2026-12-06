@@ -375,6 +375,8 @@
 .mxw-sch .pill-off { fill:transparent; stroke:var(--text-muted); stroke-dasharray:2 3; }
 .mxw-sch .tally-on { fill:var(--bus-pgm); }
 .mxw-sch .tally-off { fill:none; stroke:var(--text-muted); }
+.mxw-sch .tally-pvw { fill:var(--bus-pvw); }
+.mxw-sch .box-aux { stroke:var(--bus-aux); }                 /* Aux (0.23.83) : le violet du catalogue */
 .mxw-sch .ln { stroke:var(--text-muted); fill:none; stroke-width:1.4; opacity:.75; }
 .mxw-sch .ln-acc { stroke:var(--accent); fill:none; stroke-width:2; }
 .mxw-sch .ln-off { stroke:var(--text-muted); fill:none; stroke-width:1.2; stroke-dasharray:3 5; opacity:.5; }
@@ -436,6 +438,10 @@
 .mx-bus-row > .mx-link-slot:empty { display:none; }
 .mx-link-chip { font-family:var(--font-mono); font-size:0.72em; letter-spacing:0.04em; white-space:nowrap; }
 .mx-lk-row { display:flex; flex-wrap:wrap; gap:6px; align-items:center; margin:4px 0; }
+.mx-aux-zone { display:flex; flex-direction:column; align-items:flex-start; gap:6px; margin:0 0 10px; }   /* Aux (0.23.83), au-dessus des bus */
+.mx-aux-rows { display:flex; flex-direction:column; gap:6px; align-self:stretch; }
+.mx-aux-rows[hidden] { display:none; }
+.mx-aux-name { flex:none; width:9em; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:0.8em; color:var(--text-muted); }
 .mx-lk-note { flex-basis:100%; }          /* « sans effet : KEY 1 est en DVE » (0.23.81), sous le lien */
 /* Allumage auto (0.23.81) : liste des couches à gauche, règle de la couche choisie à droite ; étroit : l'une sous l'autre. */
 .mx-auto { display:grid; grid-template-columns:minmax(180px,240px) minmax(0,1fr); gap:14px; align-items:start; }

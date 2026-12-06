@@ -13,7 +13,7 @@
     "mode": "mixer",
     "desc_i18n": "settings.js.skh_desc_mixer"
   },
-  "version": "0.23.82",
+  "version": "0.23.83",
   "requires": {"core_min": "0.9.14"},
   "description": "Mélangeur N→PGM/CLEAN/PVW : N entrées (1-20), bus PGM (+ 1 à 4 keyers amont et 0 à 2 DSK aval, chacun dve/linear/luma/chroma/motif/page web), CLEAN, PVW, transitions (cut/dissolve/wipe). Piloté à chaud (page Traitements + pupitre ATEM). 1 à 4 M/E dans un même conteneur (`mes`), ré-entrée d'un M/E dans un autre, prise liée. Liens de bus (un bus en suit un autre au travers d'une table nommée) et tables de substitution par sortie. Keyer ou DSK allumé / éteint automatiquement selon la source du fond PGM (liste par couche). Mode tranche MXL opt-in (slice_mode).",
   "nav": {
@@ -490,7 +490,8 @@
       "/dsk/2/follow",
       "/me/2/keyer/follow",
       "/me/3/keyer/follow",
-      "/me/4/keyer/follow"
+      "/me/4/keyer/follow",
+      "/aux"
     ],
     "read_endpoints": [
       "/state",
@@ -506,7 +507,8 @@
       "/keyer/4/preview.png",
       "/library/capture",
       "/me/sources",
-      "/links"
+      "/links",
+      "/aux"
     ],
     "persist": {
       "param": "delays",
@@ -608,7 +610,8 @@
         "/dsk/2/follow",
         "/me/2/keyer/follow",
         "/me/3/keyer/follow",
-        "/me/4/keyer/follow"
+        "/me/4/keyer/follow",
+        "/aux"
       ]
     },
     "recall": {
@@ -5138,6 +5141,30 @@
           "default": true
         }
       ]
+    },
+    {
+      "id": "aux_source",
+      "label": "Aux : choisir la source",
+      "endpoint": "/aux",
+      "help": "Met une source sur un Aux, à la coupe, sur la même image : une entrée (numérotée à partir de 0), « me<k> » (programme d'un M/E), « out<id> » (une sortie programme) ou « black ». Un choix à la main tient jusqu'au prochain changement de son meneur s'il est lié. Persisté.",
+      "params": [
+        {
+          "key": "aux",
+          "label": "Aux",
+          "type": "number",
+          "default": 1,
+          "options_endpoint": "/aux",
+          "options_path": "items"
+        },
+        {
+          "key": "source",
+          "label": "Source",
+          "type": "text",
+          "default": "0",
+          "options_endpoint": "/aux",
+          "options_path": "sources"
+        }
+      ]
     }
   ],
   "state": [
@@ -5727,6 +5754,83 @@
       "label": "DSK 2 automatique selon la source",
       "endpoint": "/state",
       "path": "me.1.dsk.2.auto",
+      "type": "bool"
+    },
+    {
+      "id": "aux1_source",
+      "label": "Aux 1 : source",
+      "endpoint": "/state",
+      "path": "aux.1.source",
+      "type": "text"
+    },
+    {
+      "id": "aux2_source",
+      "label": "Aux 2 : source",
+      "endpoint": "/state",
+      "path": "aux.2.source",
+      "type": "text"
+    },
+    {
+      "id": "aux3_source",
+      "label": "Aux 3 : source",
+      "endpoint": "/state",
+      "path": "aux.3.source",
+      "type": "text"
+    },
+    {
+      "id": "aux4_source",
+      "label": "Aux 4 : source",
+      "endpoint": "/state",
+      "path": "aux.4.source",
+      "type": "text"
+    },
+    {
+      "id": "aux5_source",
+      "label": "Aux 5 : source",
+      "endpoint": "/state",
+      "path": "aux.5.source",
+      "type": "text"
+    },
+    {
+      "id": "aux6_source",
+      "label": "Aux 6 : source",
+      "endpoint": "/state",
+      "path": "aux.6.source",
+      "type": "text"
+    },
+    {
+      "id": "aux7_source",
+      "label": "Aux 7 : source",
+      "endpoint": "/state",
+      "path": "aux.7.source",
+      "type": "text"
+    },
+    {
+      "id": "aux8_source",
+      "label": "Aux 8 : source",
+      "endpoint": "/state",
+      "path": "aux.8.source",
+      "type": "text"
+    },
+    {
+      "id": "me2_published",
+      "label": "M/E 2 : programme publié",
+      "endpoint": "/state",
+      "path": "me.2.published",
+      "type": "bool"
+    },
+    {
+      "id": "me3_published",
+      "label": "M/E 3 : programme publié",
+      "endpoint": "/state",
+      "path": "me.3.published",
+      "type": "bool"
+    },
+    {
+      "id": "me4_published",
+      "label": "M/E 4 : programme publié",
+      "endpoint": "/state",
+      "path": "me.4.published",
       "type": "bool"
     }
   ],

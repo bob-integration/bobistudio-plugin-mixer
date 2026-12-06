@@ -24,7 +24,8 @@
 // par ces endpoints et par les macros. Le câblage des sources reste dans la page Câbles.
 'use strict';
 window.MXLMixerWizard = (function () {
-    const MAX_K = 4, MAX_D = 2, MAX_O = 4, MAX_IN = 20, NAME_MAX = 24, MAX_ME = 4;
+    const MAX_K = 4, MAX_D = 2, MAX_O = 4, MAX_IN = 20, NAME_MAX = 24, MAX_ME = 4, MAX_AUX = 8;
+    const AUX_TALLY = ['none', 'red', 'green'];
     const KTYPES = ['dve', 'linear', 'luma', 'chroma', 'pattern', 'web'];
     let UIDN = 0;
     const uid = (p) => p + '_' + (++UIDN);
@@ -62,7 +63,10 @@ window.MXLMixerWizard = (function () {
             const k = j + 2, d = (Array.isArray(st.mes) && st.mes[k - 1]) || {}, pe = pm[k - 1] || {};
             const kl = Array.isArray(d.keyers) && d.keyers.length ? d.keyers : range(Math.max(1, asInt(pe.n_keyers, 1))).map(() => ({}));
             return { keyers: kl.slice(0, MAX_K).map((x, i) => Object.assign(layer(x, i, 'k'), { uid: 'm' + k + 'k' + (i + 1) })),
-                     pvw: d.pvw_published != null ? !!d.pvw_published : !!pe.pvw };
+                     pvw: d.pvw_published != null ? !!d.pvw_published : !!pe.pvw,
+                     // its internal program published as <machine>_me<k> (0.23.83), and that stream's tally colour
+                     pub: d.published != null ? !!d.published : !!pe.publish,
+                     pubTally: AUX_TALLY.includes(d.publish_tally) ? d.publish_tally : (AUX_TALLY.includes(pe.publish_tally) ? pe.publish_tally : 'none') };
         });
         const keyUid = (key, me) => {
             const f = key[0], i = asInt(key.slice(1), 0) - 1;
@@ -87,6 +91,10 @@ window.MXLMixerWizard = (function () {
             genlock: p.genlock === undefined ? true : !!p.genlock && p.genlock !== 'false',
             align: Math.max(0, Math.min(4, asInt(p.align_budget, 1))),
             keyers, dsks, outs, mes,
+            // Aux (0.23.83): output buses whose source is chosen in operation
+            aux: (Array.isArray(st.auxes) ? st.auxes : (Array.isArray(p.auxes) ? p.auxes : [])).slice(0, MAX_AUX).map((a) => ({
+                uid: 'a' + a.id, id: asInt(a.id, null), name: String(a.name || ''), source: a.source != null ? a.source : 0,
+                tally: AUX_TALLY.includes(a.tally) ? a.tally : 'none' })),
             pvw: { on: pb !== null && pb !== -1, base: base ? base.uid : outs[0].uid },
             // Délai par défaut (« sources synchrones ») : réglage d'exploitation à chaud.
             sync: { mode: (st.latency_mode || p.latency_mode) === 'fastest' ? 'fastest' : 'fixed_1' },
@@ -141,6 +149,8 @@ window.MXLMixerWizard = (function () {
         return Number.isFinite(Number(v)) && v !== null ? Number(v) : null;
     }
     const outByUid = (c, u) => c.outs.find((o) => o.uid === u);
+    // 0.23.83: up to MAX_O outputs PER M/E (each M/E its PGM, a Clean, AUXes).
+    const outsOf = (c, me) => c.outs.filter((o) => outMe(o) === me);
     // Flux d'une sortie : celui d'avant tant que le slug du nom ne change pas (règle du hook).
     function outShm(host, o, a) {
         const prev = a && o.id != null ? a.outs.find((x) => x.id === o.id) : null;
@@ -173,6 +183,8 @@ window.MXLMixerWizard = (function () {
         });
         a.outs.forEach((p) => { if (!c.outs.some((o) => o.id === p.id)) out.push({ k: 'out_removed', from: p.name, to: '' }); });
         if (a.pvw.on !== c.pvw.on) out.push({ k: 'pvw', from: a.pvw.on, to: c.pvw.on });
+        (c.aux || []).forEach((x) => { if (x.id == null) out.push({ k: 'aux_added', from: '', to: x.name || 'AUX' }); });
+        (a.aux || []).forEach((x) => { if (!(c.aux || []).some((y) => y.id === x.id)) out.push({ k: 'aux_removed', from: x.name || 'AUX ' + x.id, to: '' }); });
         // Plusieurs M/E (0.23.76) : leur nombre, les keyers et le PVW de chacun, le M/E d'une sortie.
         push('n_mes', meCount(a), meCount(c));
         (c.mes || []).forEach((m, j) => {
@@ -180,6 +192,7 @@ window.MXLMixerWizard = (function () {
             if (!p) return;
             if (p.keyers.length !== m.keyers.length) out.push({ k: 'me_nk', me: j + 2, from: p.keyers.length, to: m.keyers.length });
             if (!!p.pvw !== !!m.pvw) out.push({ k: 'me_pvw', me: j + 2, from: !!p.pvw, to: !!m.pvw });
+            if (!!p.pub !== !!m.pub) out.push({ k: 'me_pub', me: j + 2, from: !!p.pub, to: !!m.pub });
         });
         c.outs.forEach((o) => {
             const prev = o.id != null ? a.outs.find((x) => x.id === o.id) : null;
@@ -229,7 +242,11 @@ window.MXLMixerWizard = (function () {
         const base = outByUid(c, c.pvw.base) || c.outs[0];
         const body = { structure, layers: { keyers: c.keyers.map(lay), dsks: c.dsks.map(lay) }, outputs: outs,
                        pvw_base: c.pvw.on ? base.id : null };
-        if (multi || had) structure.mes = multi ? [{}].concat(c.mes.map((m) => ({ n_keyers: m.keyers.length, pvw: !!m.pvw }))) : 1;
+        if (multi || had) structure.mes = multi ? [{}].concat(c.mes.map((m) => ({ n_keyers: m.keyers.length, pvw: !!m.pvw,
+                                                                                  publish: !!m.pub, publish_tally: m.pubTally || 'none' }))) : 1;
+        // Aux (0.23.83): sent when there are (or were) some — without, the body is the one of before
+        if ((c.aux || []).length || (a && (a.aux || []).length)) body.auxes = (c.aux || []).map((x) => Object.assign(
+            { name: String(x.name || '').trim(), source: x.source, tally: x.tally || 'none' }, x.id != null ? { id: x.id } : {}));
         if (multi) body.layers.mes = c.mes.map((m) => ({ keyers: m.keyers.map(lay) }));
         // Délai par défaut : persisté par le hook (relu au démarrage), poussé à chaud par la page.
         if (!a || c.sync.mode !== a.sync.mode) body.latency_mode = c.sync.mode;
@@ -296,23 +313,48 @@ window.MXLMixerWizard = (function () {
     function setMes(c, n) {
         n = Math.max(1, Math.min(MAX_ME, n));
         c.mes = c.mes || [];
-        while (meCount(c) < n) { const k = meCount(c) + 1; c.mes.push({ keyers: [{ uid: uid('m' + k + 'k'), from: null, t: 'dve', fill: 0, key: 0, url: '' }], pvw: false }); }
+        while (meCount(c) < n) {
+            const k = meCount(c) + 1, l = { uid: uid('m' + k + 'k'), from: null, t: 'dve', fill: 0, key: 0, url: '' };
+            // 0.23.83 (Cyril, 06/12): a new M/E adds NO output — its internal program is a source of the
+            // other M/Es at once; publishing it is a toggle (`pub`), or a program output / an Aux.
+            c.mes.push({ keyers: [l], pvw: false, pub: false, pubTally: 'none' });
+        }
         if (meCount(c) > n) c.mes.length = n - 1;
+        // Outputs of a removed M/E: never applied → gone with it; applied ones come back to M/E 1, without layers.
+        c.outs = c.outs.filter((o) => !(outMe(o) > n && o.id == null));
         c.outs.forEach((o) => { if (outMe(o) > n) { o.me = 1; o.layers = []; } });
     }
+    // Name of a new PROGRAM output (0.23.83: never « AUX n », an Aux is another thing): « PGM » + the M/E
+    // (« PGM 2 » on M/E 2), then « … B », « … C » when taken — same rule as the Liste ↻ page.
+    function progName(used, me) {
+        const base = 'PGM' + (me > 1 ? ' ' + me : ''), u = used.map((x) => String(x).trim().toUpperCase());
+        if (!u.includes(base)) return base;
+        for (const ch of 'BCDEFGHIJ') { const nm = base + (me > 1 ? '' : ' ') + ch; if (!u.includes(nm.toUpperCase())) return nm; }
+        return base + ' X';
+    }
+    // Aux (0.23.83): up to MAX_AUX; a new one starts on input 1, no tally; its id is given by the server.
+    function addAux(c) {
+        c.aux = c.aux || [];
+        if (c.aux.length >= MAX_AUX) return null;
+        const a = { uid: uid('a'), id: null, name: '', source: 0, tally: 'none' };
+        c.aux.push(a);
+        return a;
+    }
+    function removeAux(c, u) { c.aux = (c.aux || []).filter((a) => a.uid !== u); }
+    const auxByUid = (c, u) => (c.aux || []).find((a) => a.uid === u);
     // M/E d'une sortie : ses couches repartent de zéro ; la sortie PGM reste sur le M/E 1, et le PVW du
     // M/E 1 se base toujours sur une sortie du M/E 1.
     function setOutMe(c, u, me) {
         const o = outByUid(c, u);
-        if (!o || o.id === 0 || !(me >= 1 && me <= meCount(c)) || outMe(o) === me) return;
+        if (!o || o.id === 0 || !(me >= 1 && me <= meCount(c)) || outMe(o) === me || outsOf(c, me).length >= MAX_O) return;
         o.me = me; o.layers = [];
         if (c.pvw.base === o.uid && me !== 1) c.pvw.base = (c.outs.find((x) => outMe(x) === 1) || c.outs[0]).uid;
     }
-    function addOutput(c, T) {
-        if (c.outs.length >= MAX_O) return null;
-        const nm = (n) => T('plugin.mixer.out_new_name', 'AUX {n}').replace('{n}', n);
-        const used = c.outs.map((o) => o.name.trim()); let n = 1; while (used.includes(nm(n))) n++;
-        const o = { uid: uid('o'), id: null, name: nm(n), shm: '', tally: false, layers: [], me: 1 };
+    function addOutput(c, T, me) {
+        me = me > 1 ? me : 1;
+        if (outsOf(c, me).length >= MAX_O) return null;            // 4 per M/E (0.23.83)
+        const o = { uid: uid('o'), id: null, name: progName(c.outs.map((x) => x.name), me), shm: '', tally: false,
+                    layers: stackMe(c, me).map((l) => l.uid), me };      // a program output: its M/E's layers on
         c.outs.push(o);
         return o;
     }
@@ -386,7 +428,7 @@ window.MXLMixerWizard = (function () {
     function rb(k) {
         const M = W.M;
         if (M.first) return '';
-        const on = restartChanges(M.applied, M.cfg, W.o.hostname).some((c) => c.k === k || (k === 'outs' && /^out_/.test(c.k)));
+        const on = restartChanges(M.applied, M.cfg, W.o.hostname).some((c) => c.k === k || (k === 'outs' && /^out_/.test(c.k)) || (k === 'aux' && /^aux_/.test(c.k)));
         return `<span class="mxw-rb${on ? ' on' : ''}" title="${esc(t('rb_title', 'Changer ce réglage redémarre le mélangeur'))}">↻ ${esc(on ? t('rb_changed', 'redémarre — modifié') : t('rb', 'redémarre'))}</span>`;
     }
     const hot = () => (W.M.first ? '' : `<span class="mxw-hot">${esc(t('hot', 'à chaud'))}</span>`);
@@ -396,22 +438,74 @@ window.MXLMixerWizard = (function () {
     const num = (a, label, val, min, max, step, badge) => `<label class="mxw-num"><span>${esc(label)}${badge || ''}</span><input type="number" data-a="${a}" value="${val}" min="${min}" max="${max}" step="${step || 1}" inputmode="numeric"></label>`;
     const ktype = (k) => T('plugin.mixer.ktype_' + k, { dve: 'DVE', linear: 'Linéaire', luma: 'Luma', chroma: 'Chroma', pattern: 'Motif', web: 'Page web' }[k] || k);
 
+    // Output cards of M/E `me` (0.23.83: every M/E its own column) — name, stream, tally, layer pills of
+    // THAT M/E, then « ＋ sortie programme (n/4) ». `wire(y)`: the line from the M/E's program, if drawn.
+    function outCards(c, list, me, ox, ot, wire) {
+        const M = W.M, host = W.o.hostname, multi = meCount(c) > 1, oh = 78, og = 10, ow = 240, st = stackMe(c, me);
+        const cls = (id) => (M.sel === id ? ' sel' : '');
+        let o = '';
+        list.forEach((out, j) => {
+            const y = ot + j * (oh + og), oid = 'o:' + out.uid, isBase = me === 1 && c.pvw.on && c.pvw.base === out.uid;
+            o += wire ? wire(y) : '';
+            o += `<g data-el="${oid}" tabindex="0" role="button" aria-label="${esc(t('el_out', 'Sortie {o}').replace('{o}', out.name))}" class="${cls(oid)}"><rect x="${ox}" y="${y}" width="${ow}" height="${oh}" rx="6" class="box${out.id === 0 ? ' box-pgm' : ''}"/>
+                <text x="${ox + 10}" y="${y + 18}" class="t-s">${esc(out.name.toUpperCase())}</text><text x="${ox + 10}" y="${y + 32}" class="t-m">${esc(outShm(host, out, M.applied))}${isBase ? ' · ' + esc(t('pvw_base_short', 'base PVW')) : ''}</text>
+                <circle cx="${ox + ow - 16}" cy="${y + 15}" r="6" class="${out.tally ? 'tally-on' : 'tally-off'}"/><text x="${ox + ow - 46}" y="${y + 19}" class="t-m">tally</text>${
+                multi ? `<text x="${ox + ow - 92}" y="${y + 19}" class="${me === 1 ? 't-m' : 't-acc'}">M/E ${me}</text>` : ''}</g>`;
+            if (!st.length) o += `<text x="${ox + 10}" y="${y + 60}" class="t-m">${esc(t('no_layer', 'aucune couche'))}</text>`;
+            st.forEach((l, i) => {
+                const px = ox + 8 + i * 37, py = y + 42, on = out.layers.includes(l.uid);
+                o += `<g data-el="pill:${out.uid}:${l.uid}" tabindex="0" role="switch" aria-checked="${on}" aria-label="${esc(t('pill_aria', '{l} sur {o}').replace('{l}', l.lab).replace('{o}', out.name))}"><rect x="${px}" y="${py}" width="34" height="28" rx="14" class="${on ? 'pill-on' : 'pill-off'}"/><text x="${px + 9}" y="${py + 18}" class="${on ? 't-p' : 't-poff'}">${l.lab}</text></g>`;
+            });
+        });
+        const ad = me === 1 ? 'addo' : 'addo:' + me;
+        if (list.length < MAX_O) { const y = ot + list.length * (oh + og); o += `<g data-el="${ad}" tabindex="0" role="button" aria-label="${esc(me === 1 ? t('add_out', 'Ajouter une sortie programme') : t('add_out_me', 'Ajouter une sortie programme au M/E {k}').replace('{k}', me))}" class="${cls(ad)}"><rect x="${ox}" y="${y}" width="${ow}" height="44" rx="6" class="box-add"/><text x="${ox + 18}" y="${y + 27}" class="t-m">＋ ${esc(t('add_out_short', 'sortie programme'))} (${list.length}/${MAX_O})</text></g>`; }
+        return o;
+    }
+    // Aux column (0.23.83): one card per Aux — name, stream, start source, tally — then « ＋ Aux (n/8) ».
+    const SCH_W = 1390, AUX_X = 1130;
+    function srcLabel(c, v) {
+        if (v === 'black') return T('plugin.mixer.src_black', 'Noir');
+        const s_ = String(v);
+        if (/^me\d$/.test(s_)) return 'M/E ' + s_.slice(2);
+        if (/^out\d+$/.test(s_)) { const o = c.outs.find((x) => x.id === Number(s_.slice(3))); return o ? o.name.toUpperCase() : s_; }
+        return '#' + (asInt(v, 0) + 1);
+    }
+    function auxCards(c, ot) {
+        const M = W.M, host = W.o.hostname, ow = 240, ah = 60;
+        const cls = (id) => (M.sel === id ? ' sel' : '');
+        let o = '';
+        (c.aux || []).forEach((a, j) => {
+            const y = ot + j * (ah + 10), id = 'a:' + a.uid, nm = a.name || (a.id != null ? 'AUX ' + a.id : 'AUX');
+            o += `<g data-el="${id}" tabindex="0" role="button" aria-label="${esc(t('el_aux', 'Aux {a}').replace('{a}', nm))}" class="${cls(id)}"><rect x="${AUX_X}" y="${y}" width="${ow}" height="${ah}" rx="6" class="box box-aux"/>
+                <text x="${AUX_X + 10}" y="${y + 18}" class="t-s">${esc((a.id != null ? 'AUX ' + a.id + ' · ' : '') + nm.toUpperCase())}</text>
+                <text x="${AUX_X + 10}" y="${y + 34}" class="t-m">${esc(a.id != null ? host + '_aux' + a.id : t('aux_stream_new', 'flux à l\'application'))}</text>
+                <text x="${AUX_X + 10}" y="${y + 50}" class="t-m">${esc(t('aux_start_short', 'départ : {s}').replace('{s}', srcLabel(c, a.source)))}</text>
+                <circle cx="${AUX_X + ow - 16}" cy="${y + 15}" r="6" class="${a.tally === 'red' ? 'tally-on' : a.tally === 'green' ? 'tally-pvw' : 'tally-off'}"/><text x="${AUX_X + ow - 46}" y="${y + 19}" class="t-m">tally</text></g>`;
+        });
+        if ((c.aux || []).length < MAX_AUX) {
+            const y = ot + (c.aux || []).length * (ah + 10);
+            o += `<g data-el="adda" tabindex="0" role="button" aria-label="${esc(t('add_aux', 'Ajouter un Aux'))}" class="${cls('adda')}"><rect x="${AUX_X}" y="${y}" width="${ow}" height="44" rx="6" class="box-add"/><text x="${AUX_X + 18}" y="${y + 27}" class="t-m">＋ Aux (${(c.aux || []).length}/${MAX_AUX})</text></g>`;
+        }
+        return o;
+    }
     /* ── schéma ── */
     function schematic() {
-        const M = W.M, c = M.cfg, host = W.o.hostname, Wd = 1120, top = 34, rail = 192;
+        const M = W.M, c = M.cfg, host = W.o.hostname, Wd = SCH_W, top = 34, rail = 192;
         const nRe = (c.mes || []).length, multi = nRe > 0;      // M/E 2..n (0.23.76) : sources « M/E k » sur le rail
         const ih = c.n > 10 ? 20 : 26, igap = c.n > 10 ? 4 : 6;
         const kN = c.keyers.length + (c.keyers.length < MAX_K ? 1 : 0), dN = c.dsks.length + (c.dsks.length < MAX_D ? 1 : 0), R = kN + dN, rh = 48, bh = 40;
-        const oh = 78, og = 10, oN = c.outs.length + (c.outs.length < MAX_O ? 1 : 0), outsH = oN * (oh + og) - og;
+        const outs1 = outsOf(c, 1);
+        const oh = 78, og = 10, oN = outs1.length + (outs1.length < MAX_O ? 1 : 0), outsH = oN * (oh + og) - og;
         const inH = (c.n + nRe) * (ih + igap) - igap + 34;
         const yF = top + 92 + (R - 1) * rh;
-        const H = Math.max(yF + 120, top + 6 + inH + 80, top + 6 + outsH + 80, 440);
+        const auxN = (c.aux || []).length + ((c.aux || []).length < MAX_AUX ? 1 : 0), auxH = auxN * 70;
+        const H = Math.max(yF + 120, top + 6 + inH + 80, top + 6 + outsH + 80, top + 6 + auxH + 80, 440);
         const rowY = (r) => yF - 86 - r * rh;
         const cls = (id) => (M.sel === id ? ' sel' : '');
         const selL = (M.sel && /^([kd]|m\d):/.test(M.sel)) ? listOf(c, M.sel.split(':')[0])[Number(M.sel.split(':')[1])] : null;
         const inY = (i) => top + 6 + 8 + i * (ih + igap) + ih / 2;
         let o = `<svg class="mxw-sch" viewBox="0 0 ${Wd} ${H}" role="group" aria-label="${esc(t('sch_aria', 'Schéma du mélangeur, touchez un élément pour le régler'))}">`;
-        [[t('sch_inputs', 'ENTRÉES'), 14], [t('sch_dsk', 'DSK — au-dessus de tout'), 668], [t('sch_outputs', 'SORTIES PROGRAMME'), 880]]
+        [[t('sch_inputs', 'ENTRÉES'), 14], [t('sch_dsk', 'DSK — au-dessus de tout'), 668], [t('sch_outputs', 'SORTIES PROGRAMME'), 880], [t('sch_aux', 'AUX'), AUX_X + 10]]
             .forEach(([x, xx]) => { o += `<text x="${xx}" y="20" class="t-m">${esc(x)}</text>`; });
         const kTop = rowY(kN - 1), dTop = rowY(R - 1);
         o += `<rect x="222" y="${kTop - 8}" width="428" height="${yF + 46 - kTop + 8}" rx="8" class="zone"/><text x="230" y="${kTop - 14}" class="t-m">${esc(t('sch_keyers', 'KEYERS — superposés au fond, dans la transition'))}</text>`;
@@ -480,25 +574,13 @@ window.MXLMixerWizard = (function () {
             o += `<path class="${L1.on ? 'ln-src' : 'ln-bundle'}" d="M${rail} ${L1.y0} V ${L1.y1} H ${L1.x1}"${L1.key ? ' stroke-dasharray="5 3"' : ''}/>`;
             if (L1.on) o += `<path class="ln-src" d="M152 ${L1.y0} H ${rail}"${L1.key ? ' stroke-dasharray="5 3"' : ''}/>`;
         });
-        // sorties (pastilles de couches)
-        const ox = 870, ow = 240, ot = top + 6;
-        c.outs.forEach((out, j) => {
-            const y = ot + j * (oh + og), oid = 'o:' + out.uid, isBase = c.pvw.on && c.pvw.base === out.uid, ome = outMe(out), st = stackMe(c, ome);
-            // Sortie d'un autre M/E (0.23.76) : pas reliée au fond du M/E 1, son M/E est écrit dessus.
-            o += ome === 1 ? `<path class="ln-acc" d="M856 ${yF} C 864 ${yF}, 860 ${y + oh / 2}, ${ox} ${y + oh / 2}"/>` : '';
-            o += `<g data-el="${oid}" tabindex="0" role="button" aria-label="${esc(t('el_out', 'Sortie {o}').replace('{o}', out.name))}" class="${cls(oid)}"><rect x="${ox}" y="${y}" width="${ow}" height="${oh}" rx="6" class="box${out.id === 0 ? ' box-pgm' : ''}"/>
-                <text x="${ox + 10}" y="${y + 18}" class="t-s">${esc(out.name.toUpperCase())}</text><text x="${ox + 10}" y="${y + 32}" class="t-m">${esc(outShm(host, out, M.applied))}${isBase ? ' · ' + esc(t('pvw_base_short', 'base PVW')) : ''}</text>
-                <circle cx="${ox + ow - 16}" cy="${y + 15}" r="6" class="${out.tally ? 'tally-on' : 'tally-off'}"/><text x="${ox + ow - 46}" y="${y + 19}" class="t-m">tally</text>${
-                multi ? `<text x="${ox + ow - 92}" y="${y + 19}" class="${ome === 1 ? 't-m' : 't-acc'}">M/E ${ome}</text>` : ''}</g>`;
-            if (!st.length) o += `<text x="${ox + 10}" y="${y + 60}" class="t-m">${esc(t('no_layer', 'aucune couche'))}</text>`;
-            st.forEach((l, i) => {
-                const px = ox + 8 + i * 37, py = y + 42, on = out.layers.includes(l.uid);
-                o += `<g data-el="pill:${out.uid}:${l.uid}" tabindex="0" role="switch" aria-checked="${on}" aria-label="${esc(t('pill_aria', '{l} sur {o}').replace('{l}', l.lab).replace('{o}', out.name))}"><rect x="${px}" y="${py}" width="34" height="28" rx="14" class="${on ? 'pill-on' : 'pill-off'}"/><text x="${px + 9}" y="${py + 18}" class="${on ? 't-p' : 't-poff'}">${l.lab}</text></g>`;
-            });
-        });
-        if (c.outs.length < MAX_O) { const y = ot + c.outs.length * (oh + og); o += `<g data-el="addo" tabindex="0" role="button" aria-label="${esc(t('add_out', 'Ajouter une sortie programme'))}" class="${cls('addo')}"><rect x="${ox}" y="${y}" width="${ow}" height="44" rx="6" class="box-add"/><text x="${ox + 18}" y="${y + 27}" class="t-m">＋ ${esc(t('add_out_short', 'sortie programme'))} (${c.outs.length}/${MAX_O})</text></g>`; }
+        // sorties (pastilles de couches) — those of M/E 1 here; an M/E k draws its own in its band (0.23.83)
+        const ox = 870, ot = top + 6;
+        o += outCards(c, outs1, 1, ox, ot, (y) => `<path class="ln-acc" d="M856 ${yF} C 864 ${yF}, 860 ${y + oh / 2}, ${ox} ${y + oh / 2}"/>`);
+        const ow = 240;
+        o += auxCards(c, top + 6);
         const pvY = H - 40, base = outByUid(c, c.pvw.base) || c.outs[0];
-        o += `<path class="${c.pvw.on ? 'ln' : 'ln-off'}" d="M287 ${yF + 32} V ${pvY} H ${ox}"/>`;
+        o += `<path class="${c.pvw.on ? 'ln' : 'ln-off'}" d="M581 ${yF + 38} V ${pvY} H ${ox}"/>`;   // PVW leaves the TRANSITION block (its next image), not BGD
         o += `<g data-el="pvw" tabindex="0" role="button" aria-label="${esc(t('el_pvw', 'Sortie PVW'))}" class="${cls('pvw')}"><rect x="${ox}" y="${pvY - 22}" width="${ow}" height="44" rx="6" class="${c.pvw.on ? 'box box-pvw' : 'box-off'}"/>
             <text x="${ox + 10}" y="${pvY - 3}" class="${c.pvw.on ? 't-s' : 't-x'}">PVW</text><text x="${ox + 10}" y="${pvY + 13}" class="t-m">${esc(c.pvw.on ? t('pvw_on', 'base : {o}').replace('{o}', base.name.toUpperCase()) : t('pvw_off', 'désactivée'))}</text></g>`;
         // Nombre de M/E (0.23.76) : un élément à côté du pupitre — ↻ (redémarre le mélangeur).
@@ -514,8 +596,9 @@ window.MXLMixerWizard = (function () {
     // Banc d'un M/E k (0.23.76) : sa ligne de fond (entrées communes → BGD A/B → transition → PGM M/E k),
     // ses keyers empilés au-dessus, son PVW, les sorties qui la prennent, sa ré-entrée et son coût MESURÉ.
     function meBand(k) {
-        const M = W.M, c = M.cfg, m = c.mes[k - 2], Wd = 1120, rh = 40, bh = 32;
-        const kN = m.keyers.length + (m.keyers.length < MAX_K ? 1 : 0), yF = 36 + kN * rh + 26, H = yF + 56;
+        const M = W.M, c = M.cfg, m = c.mes[k - 2], Wd = SCH_W, rh = 40, bh = 32;
+        const outsK = outsOf(W.M.cfg, k), oN = outsK.length + (outsK.length < MAX_O ? 1 : 0);
+        const kN = m.keyers.length + (m.keyers.length < MAX_K ? 1 : 0), yF = 36 + kN * rh + 26, H = Math.max(yF + 56, 40 + oN * 88 + 16);
         const cls = (id) => (M.sel === id ? ' sel' : ''), f = 'm' + k;
         const outs = c.outs.filter((x) => outMe(x) === k), uses = (M.reuse || {})[k] || [], cost = meCost(M.st, k);
         let o = `<svg class="mxw-sch mxw-sch-me" viewBox="0 0 ${Wd} ${H}" role="group" aria-label="${esc(t('sch_me_aria', 'M/E {k} : touchez un élément pour le régler').replace('{k}', k))}">`;
@@ -527,8 +610,12 @@ window.MXLMixerWizard = (function () {
         o += `<path class="ln-acc" d="M160 ${yF} H 232"/><rect x="232" y="${yF - 24}" width="110" height="48" rx="6" class="box-acc"/><text x="242" y="${yF - 4}" class="t-s">BGD A / B</text><text x="242" y="${yF + 12}" class="t-m">M/E ${k}</text>`;
         o += `<path class="ln-acc" d="M342 ${yF} H 520"/><g class="mxw-fixed" role="img" aria-label="${esc(t('tr_ops_aria', 'Transition : se règle en exploitation, rubrique Transitions'))}"><rect x="520" y="${yF - 24}" width="122" height="48" rx="6" class="box-fixed"/><text x="532" y="${yF - 4}" class="t-s">${esc(t('sch_tr', 'TRANSITION'))}</text><text x="532" y="${yF + 12}" class="t-m">${esc(t('sch_tr_ops', 'en exploitation'))}</text></g>`;
         o += `<path class="ln-acc" d="M642 ${yF} H 668"/><g data-el="me:${k}" tabindex="0" role="button" aria-label="${esc(t('el_me', 'Programme du M/E {k}').replace('{k}', k))}" class="${cls('me:' + k)}"><rect x="668" y="${yF - 24}" width="180" height="48" rx="6" class="box box-pgm"/>
-            <text x="678" y="${yF - 4}" class="t-s">PGM M/E ${k}</text><text x="678" y="${yF + 12}" class="t-m">PVW : ${esc(m.pvw ? t('yes', 'oui') : t('no', 'non'))}</text></g>`;
-        o += `<text x="870" y="${yF - 4}" class="t-m">${esc(outs.length ? '→ ' + outs.map((x) => x.name.toUpperCase()).join(', ') : t('me_no_out', 'aucune sortie : flux non publié'))}</text>`;
+            <text x="678" y="${yF - 4}" class="t-s">${esc(t('me_prog', 'PROGRAMME M/E {k}').replace('{k}', k))}</text><text x="678" y="${yF + 12}" class="t-m">${esc(m.pub
+                ? t('me_prog_pub', 'publié · {s}').replace('{s}', W.o.hostname + '_me' + k)
+                : t('me_prog_int', 'source des autres M/E · non publié'))}${m.pvw ? ' · PVW' : ''}</text></g>`;
+        // its outputs (0.23.83): full cards, as M/E 1's — the line from PGM M/E k to each
+        o += outCards(c, outs, k, 870, 40, (y) => `<path class="ln-acc" d="M848 ${yF} C 858 ${yF}, 858 ${y + 39}, 870 ${y + 39}"/>`);
+        if (!outs.length) o += `<text x="870" y="32" class="t-m">${esc(t('me_no_progout', 'sorties programme de ce M/E'))}</text>`;
         o += `<path class="ln-reentry" d="M758 ${yF + 24} V ${H - 8}"/><text x="766" y="${H - 12}" class="t-acc">${esc(uses.length
             ? t('me_used_by', 'source « M/E {k} » → {u}').replace('{k}', k).replace('{u}', uses.join(', '))
             : t('me_reentry', 'source « M/E {k} » pour les autres M/E').replace('{k}', k))}</text>`;
@@ -635,6 +722,19 @@ window.MXLMixerWizard = (function () {
             <div class="mxw-foot">${o.id !== 0 && c.outs.length > 1 ? push('rmo', o.uid, esc(t('rm_out', 'Retirer cette sortie')), 'ctl-push--danger')
                 : `<span class="mxw-help">${esc(t('pgm_always', 'La sortie PGM reste toujours.'))}</span>`}</div>`;
     }
+    function pAux(u) {
+        const c = W.M.cfg, a = auxByUid(c, u); if (!a) return '';
+        const items = [...range(c.n).map((i) => i), ...(meCount(c) > 1 ? range(meCount(c)).map((j) => 'me' + (j + 1)) : []),
+                       ...c.outs.filter((o) => o.id != null).map((o) => 'out' + o.id), 'black'];
+        const tc = (v, lab) => led('atally', a.uid + '|' + v, lab, a.tally === v);
+        return `<label class="mxw-field"><span>${esc(t('aux_name', 'Nom'))}${hot()}</span><input type="text" class="mxw-input" data-a="aname:${a.uid}" value="${esc(a.name)}" maxlength="${NAME_MAX}" autocomplete="off" placeholder="${esc(a.id != null ? 'AUX ' + a.id : 'AUX')}"></label>
+            <div class="mxw-help">${esc(t('aux_stream', 'Flux publié : {s} — le nom n\'est qu\'un libellé.').replace('{s}', a.id != null ? W.o.hostname + '_aux' + a.id : W.o.hostname + '_aux…'))}</div>
+            <div><div class="mxw-sub">${esc(t('aux_start', 'Source au démarrage'))}${hot()}</div><div class="mxw-row">${items.map((v) =>
+                `<button type="button" class="ctl-bus ctl-bus--solid${/^me/.test(String(v)) ? ' ctl-bus--reentry' : ''}" data-bus="aux" data-a="asrc" data-v="${esc(a.uid + '|' + v)}" aria-checked="${String(a.source) === String(v)}">${esc(srcLabel(c, v))}</button>`).join('')}</div>
+              <div class="mxw-help">${esc(t('aux_src_help', 'En exploitation, la source se choisit dans la zone Aux, au-dessus des bus : une coupe, sur la même image.'))}</div></div>
+            <div><div class="mxw-sub">Tally${hot()}</div><div class="mxw-row">${tc('none', t('tally_none', 'aucun'))}${tc('red', t('red', 'Rouge'))}${tc('green', t('green', 'Vert'))}</div></div>
+            <div class="mxw-foot">${push('rma', a.uid, esc(t('rm_aux', 'Retirer cet Aux')), 'ctl-push--danger')}${rb('aux')}</div>`;
+    }
     function pPvw() {
         const c = W.M.cfg;
         return `${check('pvwon', esc(t('pvw_publish', 'Publier la sortie PVW')) + rb('pvw'), c.pvw.on, esc(t('pvw_help', 'La prévisualisation : la prochaine image d\'une sortie programme.')))}
@@ -650,8 +750,16 @@ window.MXLMixerWizard = (function () {
     }
     function pMe(k) {
         const c = W.M.cfg, m = c.mes[k - 2], outs = c.outs.filter((o) => outMe(o) === k), uses = (W.M.reuse || {})[k] || [];
-        return `${check('mepvw:' + k, esc(t('me_pvw', 'PVW du M/E {k}').replace('{k}', k)) + rb('me_pvw'), !!m.pvw, esc(t('me_pvw_help', 'Publie la prochaine image de ce M/E (flux <machine>_me{k}_pvw).').replace('{k}', k)))}
-            <div><div class="mxw-sub">${esc(t('me_outs', 'Sorties de ce M/E'))}</div><div class="mxw-help">${esc(outs.length ? outs.map((o) => o.name.toUpperCase()).join(', ') : t('me_no_out', 'aucune sortie : flux non publié'))}</div></div>
+        const tcol = (cur) => AUX_TALLY.map((v) => led('mepubt', k + '|' + v, v === 'none' ? t('tally_none', 'aucun') : v === 'red' ? t('red', 'Rouge') : t('green', 'Vert'), cur === v)).join('');
+        return `${check('mepub:' + k, esc(t('me_pub', 'Publier le programme du M/E {k}').replace('{k}', k)) + rb('me_pub'), !!m.pub,
+                esc(t('me_pub_help', 'Son fond et tous ses keyers, ce qu\'il donne en ré-entrée : flux <machine>_me{k}, sans sortie programme.').replace('{k}', k)))}
+            ${m.pub ? `<div><div class="mxw-sub">Tally${hot()}</div><div class="mxw-row">${tcol(m.pubTally || 'none')}</div></div>` : ''}
+            ${check('mepvw:' + k, esc(t('me_pvw', 'PVW du M/E {k}').replace('{k}', k)) + rb('me_pvw'), !!m.pvw, esc(t('me_pvw_help', 'Publie la prochaine image de ce M/E (flux <machine>_me{k}_pvw).').replace('{k}', k)))}
+            <div><div class="mxw-sub">${esc(t('me_outs', 'Sorties de ce M/E'))}${rb('outs')}</div>${outs.length
+                ? `<div class="mxw-list">${outs.map((o) => `<div class="mxw-row">${push('el', 'o:' + o.uid, esc(o.name.toUpperCase()))}${push('rmo', o.uid, esc(t('rm_out_short', 'Retirer')), 'ctl-push--danger')}</div>`).join('')}</div>`
+                : `<div class="mxw-help">${esc(t('me_no_out', 'aucune sortie : flux non publié'))}</div>`}
+              <div class="mxw-row">${push('el', 'addo:' + k, esc(t('add_out_btn', '＋ sortie programme ({n}/{max})').replace('{n}', outs.length).replace('{max}', MAX_O)), 'ctl-push--ok', outs.length >= MAX_O ? ' disabled' : '')}</div>
+              <div class="mxw-help">${esc(t('me_outs_help', 'Chaque sortie choisit ses keyers de ce M/E : toutes pour un PGM, aucune pour un Clean.'))}</div></div>
             <div><div class="mxw-sub">${esc(t('me_reentry_t', 'Ré-entrée'))}</div><div class="mxw-help">${esc(uses.length ? t('me_used_by_l', 'Prise par : {u}').replace('{u}', uses.join(', '))
                 : t('me_reentry_help', 'Choisissez « M/E {k} » sur un bus ou un keyer d\'un autre M/E, en exploitation.').replace('{k}', k))}</div></div>
             <div class="mxw-row">${push('el', 'addm:' + k, esc(t('step_add_keyer', '＋ keyer')), 'ctl-push--ok', m.keyers.length >= MAX_K ? ' disabled' : '')}</div>`;
@@ -697,6 +805,7 @@ window.MXLMixerWizard = (function () {
         else if (id === 'panel') { ttl = t('el_panel', 'Pupitre et tally'); b = pPanel(); }
         else if (id === 'mes') { ttl = t('ttl_mes', 'Bancs M/E'); b = pMes(); }
         else if (/^me:\d$/.test(id)) { const k = Number(id.slice(3)); if (!(M.cfg.mes || [])[k - 2]) { M.sel = null; return panelHTML(); } ttl = 'M/E ' + k; b = pMe(k); }
+        else if (id.startsWith('a:')) { const a = auxByUid(M.cfg, id.slice(2)); if (!a) { M.sel = null; return panelHTML(); } ttl = 'Aux' + (a.id != null ? ' ' + a.id : '') + (a.name ? ' · ' + a.name : ''); b = pAux(a.uid); }
         else if (id.startsWith('o:')) { const o = outByUid(M.cfg, id.slice(2)); if (!o) { M.sel = null; return panelHTML(); } ttl = t('el_out', 'Sortie {o}').replace('{o}', o.name.toUpperCase()); b = pOutput(o.uid); }
         else { const [f, i] = id.split(':'); if (!listOf(M.cfg, f)[Number(i)]) { M.sel = null; return panelHTML(); } ttl = (famMe(f) > 1 ? 'M/E ' + famMe(f) + ' · Keyer ' : f === 'd' ? 'DSK ' : 'Keyer ') + (Number(i) + 1); b = pLayer(f, Number(i)); }
         return `<aside class="mxw-ctx" aria-label="${esc(ttl)}"><div class="mxw-ctx-h"><span class="mxw-ctx-t">${esc(ttl)}</span>${push('close', '', '✕', 'ctl-push--small', ` aria-label="${esc(t('close_panel', 'Fermer le panneau'))}"`)}</div>${b}</aside>`;
@@ -753,6 +862,10 @@ window.MXLMixerWizard = (function () {
         const oc = (x) => JSON.stringify(x.outs.map((o) => [o.id, o.name, o.tally, outMe(o), stackMe(x, outMe(o)).filter((l) => o.layers.includes(l.uid)).map((l) => l.key)])
             .concat([[x.pvw.on, (outByUid(x, x.pvw.base) || {}).id]]));
         if (oc(a) !== oc(c)) n++;
+        // Aux and published M/E programs (0.23.83): name, start source, tally colour — hot
+        const ax = (x) => JSON.stringify((x.aux || []).map((y) => [y.id, y.name, String(y.source), y.tally])
+            .concat((x.mes || []).map((m) => [m.pub, m.pubTally])));
+        if (ax(a) !== ax(c)) n++;
         if (a.sync.mode !== c.sync.mode) n++;
         if (JSON.stringify(a.tally) !== JSON.stringify(c.tally)) n++;
         if (JSON.stringify(a.panel) !== JSON.stringify(c.panel)) n++;
@@ -772,7 +885,8 @@ window.MXLMixerWizard = (function () {
     const RLAB = { n_inputs: ['r_n', 'Nombre d\'entrées'], format: ['r_fmt', 'Format'], genlock: ['r_genlock', 'Genlock'], align_budget: ['r_align', 'Attente d\'alignement'],
         n_keyers: ['r_nk', 'Nombre de keyers'], n_dsk: ['r_nd', 'Nombre de DSK'], out_added: ['r_oadd', 'Sortie ajoutée'], out_removed: ['r_orm', 'Sortie retirée'],
         out_renamed: ['r_oren', 'Sortie renommée (autre flux)'], pvw: ['r_pvw', 'Sortie PVW'],
-        n_mes: ['r_nmes', 'Nombre de M/E'], me_nk: ['r_me_nk', 'Keyers du M/E {k}'], me_pvw: ['r_me_pvw', 'PVW du M/E {k}'], out_me: ['r_out_me', 'M/E d\'une sortie'] };
+        n_mes: ['r_nmes', 'Nombre de M/E'], me_nk: ['r_me_nk', 'Keyers du M/E {k}'], me_pvw: ['r_me_pvw', 'PVW du M/E {k}'], out_me: ['r_out_me', 'M/E d\'une sortie'],
+        me_pub: ['r_me_pub', 'Programme du M/E {k} publié'], aux_added: ['r_aux_add', 'Aux ajouté'], aux_removed: ['r_aux_rm', 'Aux retiré'] };
     const show = (v) => (typeof v === 'boolean' ? (v ? t('yes', 'oui') : t('no', 'non')) : String(v));
     function modal() {
         const M = W.M;
@@ -832,6 +946,7 @@ window.MXLMixerWizard = (function () {
             else if (a === 'genlock') c.genlock = el.checked;
             else if (a === 'temit') c.tally.emit = el.checked;
             else if (a.startsWith('mepvw:')) { const m = (c.mes || [])[Number(a.slice(6)) - 2]; if (m) m.pvw = el.checked; }
+            else if (a.startsWith('mepub:')) { const m = (c.mes || [])[Number(a.slice(6)) - 2]; if (m) m.pub = el.checked; }
             render(); return;
         }
         if (el.type === 'number') {
@@ -844,6 +959,7 @@ window.MXLMixerWizard = (function () {
         }
         if (a.startsWith('oname:')) { const o = outByUid(c, a.slice(6)); if (o) { o.name = el.value.trim().slice(0, NAME_MAX) || o.name; } render(); }
         if (a.startsWith('url:')) render();
+        if (a.startsWith('aname:')) { const x = auxByUid(c, a.slice(6)); if (x) x.name = el.value.trim().slice(0, NAME_MAX); render(); }
     }
     function setLayerOn(c, ou, lu, on) {
         const o = outByUid(c, ou); if (!o) return;
@@ -866,15 +982,20 @@ window.MXLMixerWizard = (function () {
                 if (v === 'addk') { const l = addLayer(c, 'k'); if (l) M.sel = 'k:' + (c.keyers.length - 1); }
                 else if (v.startsWith('addm:')) { const k = Number(v.slice(5)), l = addLayer(c, 'k', k); if (l) M.sel = 'm' + k + ':' + (c.mes[k - 2].keyers.length - 1); }
                 else if (v === 'addd') { const l = addLayer(c, 'd'); if (l) M.sel = 'd:' + (c.dsks.length - 1); }
-                else if (v === 'addo') { const o = addOutput(c, T); if (o) M.sel = 'o:' + o.uid; }
+                else if (v === 'adda') { const x = addAux(c); if (x) M.sel = 'a:' + x.uid; }
+                else if (v === 'addo' || v.startsWith('addo:')) { const o = addOutput(c, T, v === 'addo' ? 1 : Number(v.slice(5))); if (o) M.sel = 'o:' + o.uid; }
                 else M.sel = M.sel === v ? null : v;
                 break;
             case 'close':
                 if (M.sel) { M.sel = null; break; }
                 return finish('closed');
             case 'rm': { const [f, i] = v.split(':'); removeLayer(c, f, Number(i)); M.sel = null; break; }
-            case 'rmo': removeOutput(c, v); M.sel = null; break;
-            case 'oall': { const o = outByUid(c, v); if (o) o.layers = stack(c).map((l) => l.uid); break; }
+            case 'rma': removeAux(c, v); M.sel = null; break;
+            case 'asrc': { const [u, x] = v.split('|'); const ax = auxByUid(c, u); if (ax) ax.source = /^\d+$/.test(x) ? Number(x) : x; break; }
+            case 'atally': { const [u, x] = v.split('|'); const ax = auxByUid(c, u); if (ax && AUX_TALLY.includes(x)) ax.tally = x; break; }
+            case 'mepubt': { const [k, x] = v.split('|'); const m = (c.mes || [])[Number(k) - 2]; if (m && AUX_TALLY.includes(x)) m.pubTally = x; break; }
+            case 'rmo': removeOutput(c, v); if (!/^me:/.test(M.sel || '')) M.sel = null; break;     // from an M/E card: it stays open
+            case 'oall': { const o = outByUid(c, v); if (o) o.layers = stackMe(c, outMe(o)).map((l) => l.uid); break; }
             case 'onone': { const o = outByUid(c, v); if (o) o.layers = []; break; }
             case 'pvwbase': c.pvw.base = v; break;
             case 'fmt': { const f = (M.formats || [])[Number(v)]; if (f) c.fmt = { w: f.w, h: f.h, fps: f.fps, scan: f.scan, chroma: f.chroma || null, bit_depth: f.bit_depth || null, colorimetry: f.colorimetry || null }; break; }
@@ -990,6 +1111,8 @@ window.MXLMixerWizard = (function () {
         model: { fromLive, stack, slug, outShm, assignIds, restartChanges, layerPushes, buildSetup, addLayer, removeLayer,
                  setInputs, addOutput, removeOutput, syncSummary, STEPS,
                  // Plusieurs M/E (0.23.76)
-                 stackMe, setMes, setOutMe, setLayerOn, reentryOf, meCost, nMesOf },
+                 stackMe, setMes, setOutMe, setLayerOn, reentryOf, meCost, nMesOf,
+                 // Sorties par M/E (0.23.83)
+                 outsOf, progName, MAX_O, addAux, removeAux, MAX_AUX },
     };
 })();

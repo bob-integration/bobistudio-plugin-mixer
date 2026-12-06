@@ -708,6 +708,13 @@ def _me_cfg_nk(j):
 ME_N_KEYERS = [_me_cfg_nk(j) for j in range(N_MES)]
 # PVW published per M/E: on for M/E 1 (whose PVW keeps its own rule, `pvw_base`), off for the others.
 ME_PVW = [_as_bool(_MES_CFG[j].get("pvw", j == 0)) for j in range(N_MES)]
+# PROGRAM of an M/E PUBLISHED (0.23.83, Cyril, 06/12): its internal program (background + all its keyers,
+# what it re-enters as) as a stream of its own, <host>_me<k> — off by default, M/E 2..n only (M/E 1's
+# program is what its program outputs show). Its tally colour: none / red / green (default none).
+ME_PUB = [j > 0 and _as_bool(_MES_CFG[j].get("publish", False)) for j in range(N_MES)]
+ME_PUB_TALLY = [(str(_MES_CFG[j].get("publish_tally") or "none").strip().lower()
+                 if str(_MES_CFG[j].get("publish_tally") or "none").strip().lower() in ("none", "red", "green") else "none")
+                for j in range(N_MES)]
 if _mes_warn:
     _w = "M/E : " + " ; ".join(_mes_warn)
     CONFIG_WARNING = (CONFIG_WARNING + " ; " + _w) if CONFIG_WARNING else _w
@@ -744,10 +751,15 @@ def _parse_src(v):
     return None
 
 
+OUT_SRC_BASE = 3000         # internal value of a PROGRAM OUTPUT as an Aux source: OUT_SRC_BASE + its id (0.23.83)
+
+
 def _src_pub(v):
-    """Internal source -> published form: the input number, or "me<k>"."""
+    """Internal source -> published form: the input number, "me<k>", "black", or "out<id>" (Aux)."""
     if v == SRC_BLACK:
         return "black"
+    if isinstance(v, int) and not isinstance(v, bool) and OUT_SRC_BASE <= v < OUT_SRC_BASE + 1000:
+        return "out%d" % (v - OUT_SRC_BASE)
     return ("me%d" % (v - ME_SRC_BASE)) if _is_me_src(v) else v
 
 
@@ -1310,7 +1322,10 @@ _web_limit_init()
 # sauvegardes et copier-coller de keyer gardent leur sens) ; tout le reste vit dans `layers`.
 # Une couche qui n'est sur AUCUNE sortie au démarrage (keyer ou DSK ajouté au redéploiement) va sur
 # la sortie de base du PVW, seule (décision du 29/10).
-MAX_OUTPUTS = 4
+# 0.23.83 (Cyril, 06/12: « un Clean sur le M/E 2, et plusieurs PGM au choix ») — the limit is 4
+# outputs PER M/E (each M/E its PGM, a Clean, AUXes); MAX_OUTPUTS stays the mixer's ceiling (4 × M/Es).
+MAX_OUTPUTS_PER_ME = 4
+MAX_OUTPUTS = MAX_OUTPUTS_PER_ME * MAX_MES
 OUTPUT_ID_PGM, OUTPUT_ID_CLEAN, OUTPUT_ID_PVW = 0, 1, 2
 OUTPUT_NAME_MAX = 24
 _OUT_VAR = {{OUTPUT_ID_PGM: "out_pgm", OUTPUT_ID_CLEAN: "out_clean"}}
@@ -1413,15 +1428,18 @@ def _outputs_init():
                 oid = int(d.get("id"))
             except (TypeError, ValueError):
                 continue
-            if oid < 0 or oid == OUTPUT_ID_PVW or oid in seen or len(outs) >= MAX_OUTPUTS:
+            if oid < 0 or oid == OUTPUT_ID_PVW or oid in seen:
                 warn.append("output %r ignored" % (d.get("id"),))
                 continue
-            seen.add(oid)
             # M/E of the output (0.23.75) — 1 when absent; its layers are that M/E's keyers (+ DSKs on M/E 1)
             me = _me_of_output(d)
             if me is None:
                 warn.append("output %d: me %r unknown, M/E 1 used" % (oid, d.get("me")))
                 me = 1
+            if sum(1 for o in outs if o["me"] == me) >= MAX_OUTPUTS_PER_ME:
+                warn.append("output %r ignored: M/E %d has %d already" % (d.get("id"), me, MAX_OUTPUTS_PER_ME))
+                continue
+            seen.add(oid)
             name = (str(d.get("name") or "").strip()[:OUTPUT_NAME_MAX]
                     or (("ME%d PGM" % me) if me != 1 else ("OUT %d" % oid)))
             shm = str(d.get("shm") or "").strip() or (HOSTNAME + "_" + _output_slug(name, oid))
@@ -1437,8 +1455,9 @@ def _outputs_init():
         if not any(o["id"] == OUTPUT_ID_PGM for o in outs):
             # PGM toujours présent : sorties illisibles → le PGM de l'ancien schéma, SIGNALÉ.
             warn.append("PGM missing, restored")
-            outs.insert(0, dict(id=OUTPUT_ID_PGM, name="PGM", shm=SHM_OUT_PGM, tally=True, layers=set(every)))
-            outs = outs[:MAX_OUTPUTS]
+            outs.insert(0, dict(id=OUTPUT_ID_PGM, name="PGM", shm=SHM_OUT_PGM, tally=True, layers=set(every), me=1))
+            _m1 = [o for o in outs if o["me"] == 1][MAX_OUTPUTS_PER_ME:]
+            outs = [o for o in outs if not any(o is x for x in _m1)]
         outs.sort(key=lambda o: o["id"])
         if "pvw_base" in CONFIG:
             pvw_base = CONFIG.get("pvw_base")
@@ -1762,7 +1781,8 @@ def _me_linked(j):
 
 
 _ME_KEYS = frozenset(("n", "pgm", "pvw", "transition", "manual_mix", "preset", "keyers", "keyer",
-                      "key_autos", "next_targets", "default_dissolve_ms", "linked", "pvw_on", "pvw_shm"))
+                      "key_autos", "next_targets", "default_dissolve_ms", "linked", "pvw_on", "pvw_shm",
+                      "pub_on", "pub_shm", "pub_tally"))
 
 
 class _MeState(dict):
@@ -1786,7 +1806,8 @@ def _me_new(j):
                 preset=_preset_of(_me_saved(j).get("preset")), keyers=ks, keyer=ks[0], key_autos=dict(),
                 next_targets=dict(bgd=True, keyers=[False] * len(ks)),
                 default_dissolve_ms=_me_dissolve(j), linked=_me_linked(j), pvw_on=bool(ME_PVW[j]),
-                pvw_shm=(HOSTNAME + "_me%d_pvw" % (j + 1)))
+                pvw_shm=(HOSTNAME + "_me%d_pvw" % (j + 1)),
+                pub_on=bool(ME_PUB[j]), pub_shm=(HOSTNAME + "_me%d" % (j + 1)), pub_tally=ME_PUB_TALLY[j])
 
 
 state["linked"] = _me_linked(0)                 # M/E 1's LINKED flag (it matters from 2 M/Es)
@@ -1987,6 +2008,14 @@ def _bus_parse(raw):
     if not parts:
         return None
     fields = dict(fill="input", key="key_input")
+    if parts[0].startswith("aux"):     # an Aux (0.23.83): its source, as a leader or a follower
+        try:
+            n = int(parts[0][3:])
+        except ValueError:
+            return None
+        if len(parts) != 1 or not any(a["id"] == n for a in state.get("auxes", ())):
+            return None
+        return dict(id="aux%d" % n, me=0, kind="aux", n=n, field="src")
     if parts[0].startswith("dsk"):
         try:
             n = int(parts[0][3:])
@@ -2026,11 +2055,14 @@ def _bus_all():
             out += ["me%d.k%d.fill" % (k, n), "me%d.k%d.key" % (k, n)]
     for n in range(1, N_DSK + 1):
         out += ["dsk%d.fill" % n, "dsk%d.key" % n]
+    out += ["aux%d" % a["id"] for a in state.get("auxes", ())]
     return out
 
 
 def _bus_holder(ref):
     """(dict, key) that holds the bus value (appelant sous state_lock)."""
+    if ref["kind"] == "aux":
+        return _aux(ref["n"]), "src"
     if ref["kind"] == "bus":
         return _me_state(ref["me"]), ref["field"]
     if ref["kind"] == "dsk":
@@ -2046,7 +2078,18 @@ def _bus_get(ref):
 def _bus_apply(ref, v):
     """Selects `v` on a follower bus as its own route would (appelant sous state_lock): PGM / PVW
     as hot buses (cf. _hot_bus), a keyer or DSK source as its field. False if refused: the source
-    would close a loop between M/Es (never applied, counted)."""
+    would close a loop between M/Es (never applied, counted). An Aux takes any of its sources; a
+    program output (an Aux leader's choice) is never a source of an M/E bus or layer."""
+    if ref["kind"] == "aux":
+        a, x = _aux(ref["n"]), _aux_parse_src(v)
+        if a is None or x is None:
+            _link_refused[0] += 1
+            return False
+        a["src"] = x
+        return True
+    if isinstance(v, int) and OUT_SRC_BASE <= v < OUT_SRC_BASE + 1000:
+        _link_refused[0] += 1
+        return False
     M = _me_state(ref["me"])
     if _me_would_loop(M, [v]):
         _link_refused[0] += 1
@@ -2519,6 +2562,183 @@ _THRU_PATHS = ("/pgm", "/pvw", "/keyer/input", "/dsk/input")
 
 def _thru_path(path):
     return path in _THRU_PATHS or (path.startswith("/dsk/") and path.endswith("/input"))
+
+
+# ─── AUX (0.23.83, Cyril, 06/12 — « Il peut tout prendre ») ─────────────────────────────────────
+# An Aux is an OUTPUT BUS whose source is chosen in operation: an input, the internal program of an
+# M/E (several M/Es only — the same as a re-entry, that M/E is then composed), a PROGRAM OUTPUT (its
+# image, DSKs included, as published) or black. Up to MAX_AUX, published as <host>_aux<n>; its NAME
+# is a label, never part of the stream. A source change is a CUT on the same frame (the latch); a
+# manual choice on a linked Aux holds until its leader changes (links: bus id « aux<n> »).
+# Cost: one frame copy per Aux, after the frame, at the outputs' index (an input: its newest grain;
+# an M/E program: the buffer composed this frame; an output: what it just published). Tally: its
+# colour (none / red / green) applies to the sources visible on it (`/state.tally.aux`).
+# Shape (which Auxes, names, colours, start source) = params `auxes` (↻ for a new / removed one);
+# the source = HOT (POST /aux), persisted with the delays document (key `aux`, absent without Aux).
+# No Aux: nothing of this runs (frame path and documents of 0.23.82).
+MAX_AUX = 8
+AUX_TALLY = ("none", "red", "green")
+AUX_NAME_MAX = OUTPUT_NAME_MAX
+
+
+def _aux_parse_src(v):
+    """An Aux source as given -> internal value, or None: an input, « me<k> » (several M/Es only),
+    « black », « out<id> » (a program output of this mixer)."""
+    if isinstance(v, str) and v.strip().lower().startswith("out"):
+        try:
+            oid = int(v.strip()[3:])
+        except ValueError:
+            return None
+        return (OUT_SRC_BASE + oid) if any(o["id"] == oid for o in OUTPUTS) else None
+    if isinstance(v, int) and not isinstance(v, bool) and OUT_SRC_BASE <= v < OUT_SRC_BASE + 1000:
+        return v if any(o["id"] == v - OUT_SRC_BASE for o in OUTPUTS) else None
+    x = _parse_src(v)
+    if x is not None and _is_me_src(x) and N_MES < 2:
+        return None                     # one M/E: its program is a program output, not a source
+    return x
+
+
+def _aux_init():
+    """Auxes at start: params `auxes` (id 1..MAX_AUX, name, source, tally colour), then the hot
+    source persisted in `delays.aux`. Unreadable entries dropped, SIGNALLED."""
+    global CONFIG_WARNING
+    raw = CONFIG.get("auxes")
+    out, warn = [], []
+    for d in (raw if isinstance(raw, list) else []):
+        d = d if isinstance(d, dict) else dict()
+        try:
+            n = int(d.get("id"))
+        except (TypeError, ValueError):
+            n = 0
+        if not 1 <= n <= MAX_AUX or any(a["id"] == n for a in out):
+            warn.append("aux %r ignored" % (d.get("id"),))
+            continue
+        src = _aux_parse_src(d.get("source", 0))
+        if src is None:
+            warn.append("aux %d: source %r unknown, input 1 used" % (n, d.get("source")))
+            src = 0
+        col = str(d.get("tally") or "none").strip().lower()
+        if col not in AUX_TALLY:
+            warn.append("aux %d: tally %r unknown, none used" % (n, d.get("tally")))
+            col = "none"
+        out.append(dict(id=n, name=(str(d.get("name") or "").strip()[:AUX_NAME_MAX] or "AUX %d" % n),
+                        shm=HOSTNAME + "_aux%d" % n, var="out_aux%d" % n, src=src, tally=col))
+    out.sort(key=lambda a: a["id"])
+    dl = CONFIG.get("delays") if isinstance(CONFIG.get("delays"), dict) else dict()
+    hot = dl.get("aux") if isinstance(dl.get("aux"), dict) else dict()
+    for a in out:
+        if str(a["id"]) in hot:
+            v = _aux_parse_src(hot[str(a["id"])])
+            if v is not None:
+                a["src"] = v
+    if warn:
+        w = "aux : " + " ; ".join(warn)
+        CONFIG_WARNING = (CONFIG_WARNING + " ; " + w) if CONFIG_WARNING else w
+        log("CONFIG: aux: " + "; ".join(warn), "warning")
+    return out
+
+
+def _aux(n):
+    return next((a for a in state["auxes"] if a["id"] == n), None)
+
+
+def _aux_choices():
+    """Sources an Aux can take, in desk order: inputs | M/E programs | program outputs | black —
+    [{{value, label, kind}}] (live options of the macro action and of the desk rows)."""
+    with state_lock:
+        names = list(state["inputs"])
+    out = [dict(value=i, label="#%d %s" % (i + 1, names[i] if i < len(names) and names[i] else ""), kind="input")
+           for i in range(N_INPUTS)]
+    if N_MES > 1:
+        out += [dict(value="me%d" % k, label="M/E %d" % k, kind="me") for k in range(1, N_MES + 1)]
+    out += [dict(value="out%d" % o["id"], label=o["name"], kind="output") for o in OUTPUTS]
+    out.append(dict(value="black", label="black", kind="black"))
+    for d in out:
+        d["label"] = d["label"].strip()
+    return out
+
+
+def _aux_pub():
+    """Auxes in /state (appelant sous state_lock)."""
+    return [dict(id=a["id"], name=a["name"], shm=a["shm"], source=_src_pub(a["src"]), tally=a["tally"])
+            for a in state["auxes"]]
+
+
+def _aux_doc():
+    """`aux` of the persisted document: {{id: source}} — None without Aux (document unchanged)."""
+    return dict((str(a["id"]), _src_pub(a["src"])) for a in state["auxes"]) or None
+
+
+def _aux_post(body):
+    """POST /aux {{aux: n, source: v}} — the source of Aux n, a CUT at the next latch. Returns (code, reply)."""
+    try:
+        n = int(body.get("aux", body.get("id")))
+    except (TypeError, ValueError):
+        return 400, dict(error="aux required", code="aux_range", params=dict(max=len(state["auxes"])))
+    with state_lock:
+        a = _aux(n)
+        if a is None:
+            return 400, dict(error="aux %r unknown" % (n,), code="aux_range", params=dict(max=len(state["auxes"])))
+        if "source" not in body:
+            return 400, dict(error="source required", rejected=["source"])
+        v = _aux_parse_src(body.get("source"))
+        if v is None:
+            return 400, dict(error="source illisible : %r" % (body.get("source"),), rejected=["source"],
+                             code="aux_source", params=dict(source=str(body.get("source"))))
+        a["src"] = v
+        pub = dict(id=a["id"], source=_src_pub(a["src"]))
+    log("mixer: AUX %d -> %s" % (n, pub["source"]), "info")
+    return 200, dict(ok=True, aux=pub["id"], source=pub["source"])
+
+
+state["auxes"] = _aux_init()
+_AUX_ON = bool(state["auxes"]) or any(ME_PUB)     # an Aux, or a published M/E program
+_OUT_VIEWS = dict()                   # output id -> the image it published this frame (bytes or view)
+_OUT_IDX = [None]                     # the outputs' index this frame
+_aux_ms = deque(maxlen=max(1, 2 * FPS))
+
+
+def _aux_frame(auxes_now, idx, black):
+    """Publishes every Aux at the outputs' index `idx` (video thread, after the frame): one copy
+    each. `auxes_now` = [(var, source)] latched with the frame."""
+    t0 = time.perf_counter_ns()
+    for var, src in auxes_now:
+        w = globals().get(var)
+        if w is None:
+            continue
+        try:
+            _i, gi, vw = w.open_grain(index=idx)
+            n = len(black)
+            if src == SRC_BLACK:
+                vw[:n] = black
+            elif OUT_SRC_BASE <= src < OUT_SRC_BASE + 1000:
+                f = _OUT_VIEWS.get(src - OUT_SRC_BASE)
+                if isinstance(f, (bytes, bytearray)):
+                    f = np.frombuffer(f, dtype=np.uint8)
+                vw[:n] = f[:n] if f is not None and len(f) >= n else black
+            elif _is_me_src(src):
+                if SLICE_ON:
+                    y, u, v = _me_scratch(src - ME_SRC_BASE)
+                    ny, nu = y.nbytes, u.nbytes
+                    vw[:ny] = y.reshape(-1).view(np.uint8)
+                    vw[ny:ny + nu] = u.reshape(-1).view(np.uint8)
+                    vw[ny + nu:ny + nu + v.nbytes] = v.reshape(-1).view(np.uint8)
+                else:
+                    f = _ME_WHOLE.get(src)
+                    vw[:n] = np.frombuffer(f, dtype=np.uint8)[:n] if f is not None and len(f) >= n else black
+            else:
+                got = None
+                r = ensure_input(src)
+                if r is not None:
+                    try:
+                        got = r.get_latest()
+                    except Exception:
+                        got = None
+                vw[:n] = got[2][:n] if got is not None and len(got[2]) == n else black
+            w.commit(gi)
+        except Exception as _e:
+            log("mixer: aux %s: %s" % (var, _e), "debug")
+    _aux_ms.append((time.perf_counter_ns() - t0) / 1e6)
 
 
 state["tables"] = []
@@ -3679,7 +3899,8 @@ def _me_brief(k):
     """Short state of M/E k for macro conditions (appelant sous state_lock)."""
     M = _me_state(k)
     return dict(pgm=_src_pub(M["pgm"]), pvw=_src_pub(M["pvw"]), on_air=_me_on_air(k),
-                linked=bool(M["linked"]), transition=M["transition"] is not None, **_kf_brief(k))
+                linked=bool(M["linked"]), transition=M["transition"] is not None,
+                published=bool(k > 1 and M.get("pub_on")), **_kf_brief(k))
 
 
 def _kf_brief(k):
@@ -3728,6 +3949,10 @@ def _me_doc(k):
             dissolve_ms=M["default_dissolve_ms"],
             pvw_published=(HAS_PVW if k == 1 else bool(M["pvw_on"])),
             pvw_shm=((SHM_OUT_PVW if HAS_PVW else None) if k == 1 else (M["pvw_shm"] if M["pvw_on"] else None)),
+            # its program published as <host>_me<k> (0.23.83, M/E 2..n), and that stream's tally colour
+            published=(False if k == 1 else bool(M["pub_on"])),
+            published_shm=(None if k == 1 or not M["pub_on"] else M["pub_shm"]),
+            publish_tally=("none" if k == 1 else M["pub_tally"]),
             outputs=[o["id"] for o in OUTPUTS if o.get("me", 1) == k],
             on_air=_me_on_air(k), on_air_via=list(t.get("via") or ()),
             tally=dict(pgm=list(t.get("pgm") or ()), pvw=list(t.get("pvw") or ())))
@@ -3796,11 +4021,17 @@ def _state_doc():
             # SORTIES PROGRAMME (0.23.53) : id (= slot NMOS), nom, flux, tally, couches (clés k<n>/d<n>,
             # ordre de la pile) ; pvw_base = sortie dont le PVW montre l'état futur (None = pas de PVW).
             "outputs":       _outputs_pub(),
+            # AUX (0.23.83): output buses, source chosen in operation (cf. _aux_init) ; `aux.<n>.source`
+            # always present for n = 1..MAX_AUX (macro conditions), None for an Aux that does not exist
+            "auxes":         _aux_pub(),
+            "aux":           dict((str(n), dict(source=(_src_pub(_aux(n)["src"]) if _aux(n) else None)))
+                                  for n in range(1, MAX_AUX + 1)),
             "pvw_base":      state["pvw_base"],
             "pvw_shm":       SHM_OUT_PVW if HAS_PVW else None,
-            # case tally par POSITION de sortie, toujours MAX_OUTPUTS valeurs (faux au-delà) : un
+            # case tally par POSITION de sortie, toujours 4 valeurs par M/E déployé (4 à 1 M/E, comme avant ;
+            # 0.23.83 : 4 sorties par M/E ; faux au-delà) : un
             # chemin d'état de macro reste lisible quel que soit le nombre de sorties déployées
-            "outputs_tally": ([bool(o["tally"]) for o in OUTPUTS] + [False] * MAX_OUTPUTS)[:MAX_OUTPUTS],
+            "outputs_tally": ([bool(o["tally"]) for o in OUTPUTS] + [False] * MAX_OUTPUTS)[:MAX_OUTPUTS_PER_ME * N_MES],
             # couches, pour les listes vivantes des actions de macro (options_endpoint)
             "layer_choices": [{{"value": _layer_key(i), "label": _layer_label(i)}} for i in range(N_LAYERS)],
             "web_layers":    _web_count(_layers()),
@@ -3853,7 +4084,10 @@ def _state_doc():
                      "n_keyers": N_KEYERS,
                      "n_dsk": N_DSK,
                      "max_dsk": MAX_DSK,
-                     "max_outputs": MAX_OUTPUTS,
+                     "max_outputs": MAX_OUTPUTS_PER_ME * N_MES,        # this mixer's total (4 with 1 M/E, as before)
+                     "max_outputs_per_me": MAX_OUTPUTS_PER_ME,
+                     "max_aux": MAX_AUX,
+                     "aux_tally": list(AUX_TALLY),
                      "output_name_max": OUTPUT_NAME_MAX,
                      "layer_keys": [_layer_key(i) for i in range(N_LAYERS)],
                      "web_layers_max": WEB_LAYERS_MAX,
@@ -3905,7 +4139,7 @@ def _state_doc():
         # M/E absents : présents à vide — un état de macro `me.<k>.*` reste lisible quel que soit
         # le nombre de M/E déployés (comme outputs_tally).
         for _k in range(N_MES + 1, MAX_MES + 1):
-            s["me"][str(_k)] = dict(pgm=None, pvw=None, on_air=False, linked=False, transition=False, **_kf_brief(_k))
+            s["me"][str(_k)] = dict(pgm=None, pvw=None, on_air=False, linked=False, transition=False, published=False, **_kf_brief(_k))
         if N_MES > 1:
             s["mes"] = [_me_doc(_k) for _k in range(1, N_MES + 1)]
         # Liens de bus et tables (0.23.77) : documents, `link.<n>.on|table` (états de macro, n = 1..8
@@ -4365,7 +4599,39 @@ class ControlHandler(BaseHTTPRequestHandler):
           {{"outputs": [{{"id", "tally", "layers", "name"}}], "pvw_base": id}}   plusieurs d'un coup
         La FORME (sortie inconnue, nom qui change le flux, PVW ajouté ou retiré) ne se règle pas ici : 409
         `redeploy_required` — elle passe par le redéploiement (hook control_action « outputs »).
-        Tout ou rien : un champ illisible → 400 qui le nomme, rien n'est appliqué."""
+        Tout ou rien : un champ illisible → 400 qui le nomme, rien n'est appliqué.
+        0.23.83 : {{"auxes": [{{"id", "name", "tally"}}]}} — libellé et couleur de tally des Aux existants,
+        appliqués avec le reste (une Aux inconnue = forme : 409 redeploy_required)."""
+        if isinstance(body.get("me_publish"), list):
+            # tally colour of a published M/E program (0.23.83) — its stream itself is structural (↻)
+            with state_lock:
+                for d in body["me_publish"]:
+                    try:
+                        k = int((d or dict()).get("me"))
+                    except (TypeError, ValueError, AttributeError):
+                        k = 0
+                    col = str((d or dict()).get("tally") or "none").strip().lower()
+                    if 2 <= k <= N_MES and col in AUX_TALLY:
+                        _me_state(k)["pub_tally"] = col
+            if not any(f in body for f in ("auxes", "outputs", "output", "pvw_base")):
+                self._reply(200, {{"ok": True}}); return
+        if isinstance(body.get("auxes"), list):
+            with state_lock:
+                todo = []
+                for d in body["auxes"]:
+                    a = _aux(int(d.get("id"))) if isinstance(d, dict) and str(d.get("id", "")).isdigit() else None
+                    col = str((d or dict()).get("tally") or (a or dict()).get("tally") or "none").strip().lower()
+                    if a is None:
+                        self._reply(409, {{"error": "redeploy_required", "code": "redeploy_required"}}); return
+                    if col not in AUX_TALLY:
+                        self._reply(400, {{"error": "valeur refusée : tally", "rejected": ["tally"]}}); return
+                    todo.append((a, str(d.get("name") or "").strip()[:AUX_NAME_MAX] or a["name"], col))
+                for a, nm, col in todo:
+                    a["name"], a["tally"] = nm, col
+            if not isinstance(body.get("outputs"), list) and "output" not in body and "pvw_base" not in body:
+                with state_lock:
+                    _ap = _aux_pub()
+                self._reply(200, {{"ok": True, "auxes": _ap}}); return
         items = []
         if isinstance(body.get("outputs"), list):
             items.extend(d for d in body["outputs"] if isinstance(d, dict))
@@ -4713,6 +4979,10 @@ class ControlHandler(BaseHTTPRequestHandler):
                 # Tables, liens, table de chaque sortie (0.23.77) — relus par _tables_links_init ;
                 # absents tant qu'il n'y en a pas (document inchangé).
                 d.update(_links_doc())
+                # Aux (0.23.83) : la source de chacun — relue par _aux_init ; absent sans Aux.
+                _axd = _aux_doc()
+                if _axd:
+                    d["aux"] = _axd
                 # Automatiques de keyer (0.23.78) — relus par _kf_init ; absent sans règle.
                 _kfd = _kf_doc()
                 if _kfd:
@@ -4759,6 +5029,12 @@ class ControlHandler(BaseHTTPRequestHandler):
         elif self.path == "/links":
             # Liens et tables (0.23.77) : documents + listes vivantes des actions de macro et de ⚙.
             self._reply(200, _links_options())
+        elif self.path == "/aux":
+            # Aux (0.23.83): the Auxes and the sources they can take (live options of the macro action)
+            with state_lock:
+                _ap = _aux_pub()
+            self._reply(200, dict(auxes=_ap, sources=_aux_choices(),
+                                  items=[dict(value=a["id"], label="AUX %d · %s" % (a["id"], a["name"])) for a in _ap]))
         elif self.path == "/me/sources":
             # Live options of the macro actions (0.23.76): the programs of the M/Es usable as a source
             # (re-entry, "me<k>" — none on a 1-M/E mixer) and the M/E numbers of this mixer.
@@ -5317,6 +5593,11 @@ class ControlHandler(BaseHTTPRequestHandler):
                 _kf_hold(i)             # a manual gesture holds the change in progress (0.23.78)
                 on = k["active"]
             self._reply(200, {{"ok": True, "keyer": i + 1, "active": on}})
+
+        elif self.path == "/aux":
+            # Aux (0.23.83): {{aux: n, source: v}} — cf. _aux_post
+            code, rep = _aux_post(body)
+            self._reply(code, rep)
 
         elif self.path == "/keyer/follow":
             # Automatic ON / OFF from the PGM background (0.23.78) — cf. _kf_post.
@@ -8767,6 +9048,9 @@ def _slice_frame(grid, _unused, bgd_active, bgd_alpha, bgd_from_idx, bgd_to_idx,
     # Un grain par sortie programme (0.23.53), toutes au même numéro.
     ows = [_out_w(o) for o in outs]
     ogr = [w_.open_grain(index=idx_out) for w_ in ows]
+    if _AUX_ON:                       # an Aux may copy one of these outputs (0.23.83)
+        _OUT_IDX[0] = idx_out
+        _OUT_VIEWS.update((o["id"], g[2]) for o, g in zip(outs, ogr))
     # PVW → fil PVW, lancé TOUT DE SUITE (il compose pendant que ce fil fait CLEAN et PGM). Il
     # reçoit une COPIE de l'état de chaque entrée qu'il lit : ses attentes, ses replis et son
     # budget ne touchent pas l'état du PGM ; deux couches qui partageaient une entrée partagent
@@ -8984,8 +9268,8 @@ def _me_frame_plan(Ls, outs):
     outs_by = dict((k, [t for t, o in enumerate(outs) if o.get("me", 1) == k]) for k in byk)
     pvw_on = dict((k, (HAS_PVW if k == 1 else (k <= MAX_MES and bool(_me_state(k)["pvw_on"])))) for k in byk)
     vs = lambda srcs: set(v - ME_SRC_BASE for v in srcs if _is_me_src(v) and (v - ME_SRC_BASE) in byk)   # noqa: E731
-    need = set()
-    active = set(k for k in byk if outs_by[k] or pvw_on[k])
+    need = set(k for k in _AUX_ME[0] if k in byk)        # an Aux on an M/E program (0.23.83): composed
+    active = set(k for k in byk if outs_by[k] or pvw_on[k]) | need
     while True:
         vis = dict(); pv = dict(); dep = dict(); reads = set()
         for k in sorted(active):
@@ -9104,6 +9388,7 @@ def _tally_multi(Ls, outs, plan=None):
                 pvw=sorted(unroll(pv1, set(), (1,))), outputs=per, mes=mes)
 
 
+_AUX_ME = [frozenset()]     # M/E programs an Aux takes, latched with the frame (0.23.83)
 _me_scr = dict()            # (M/E, frame mod 3) -> planes of its program (re-entry source)
 _me_frame_n = [0]
 _me_stats = dict(frames=0, staged=0, stages_max=0)
@@ -9274,6 +9559,9 @@ def _slice_frame_multi(grid, Ls, outs, ts_in_per_slot, plan=None):
         _stamp_last_out = idx_out
     ows = [_out_w(o) for o in outs]
     ogr = [w_.open_grain(index=idx_out) for w_ in ows]
+    if _AUX_ON:                       # an Aux may copy one of these outputs (0.23.83)
+        _OUT_IDX[0] = idx_out
+        _OUT_VIEWS.update((o["id"], g[2]) for o, g in zip(outs, ogr))
     # ─ PVWs → PVW thread, now (copies of the input states; M/E programs: wait for the frame).
     _cp = dict()
 
@@ -9496,6 +9784,9 @@ def _whole_frame_multi(Ls, outs, ts_in_per_slot, plan=None):
     delai_etage.observe(out_pgm, out_index, [])
     for t, o in enumerate(outs):
         _ecrire_sortie(_out_w(o), bufs_all.get(t, empty_frame), out_index)
+    if _AUX_ON:                       # an Aux may copy one of these outputs (0.23.83)
+        _OUT_IDX[0] = out_index
+        _OUT_VIEWS.update((o["id"], bufs_all.get(t, empty_frame)) for t, o in enumerate(outs))
     _vid_idle.set()
     _pgm_commit_ms.append((time.time_ns() - ts_cycle0) / 1e6)
     for k in sorted(plan["pv"]):
@@ -9800,13 +10091,17 @@ def _ouvrir_sortie(name):
 
 # PVW of M/E 2..4 (0.23.75), published only when its M/E says so (`mes[k].pvw`): <host>_me<k>_pvw.
 _ME_PVW_OUT = [(M["n"], "out_pvw_me%d" % M["n"], M["pvw_shm"]) for M in state["mes"] if M["pvw_on"]]
+# Program of M/E 2..n published (0.23.83): <host>_me<k>, written like an Aux on « me<k> ».
+_ME_PUB_OUT = [(M["n"], "out_pub_me%d" % M["n"], M["pub_shm"]) for M in state["mes"] if M["pub_on"]]
 ANY_PVW = HAS_PVW or bool(_ME_PVW_OUT)
 
 
 def _all_writers():
     """Writers ouverts : les sorties programme, puis le PVW s'il existe (0.23.53)."""
     return [w for w in [_out_w(o) for o in OUTPUTS] + [globals().get("out_pvw")]
-            + [globals().get(v) for _k, v, _s in _ME_PVW_OUT] if w is not None]
+            + [globals().get(v) for _k, v, _s in _ME_PVW_OUT]
+            + [globals().get(a["var"]) for a in state["auxes"]]
+            + [globals().get(v) for _k, v, _s in _ME_PUB_OUT] if w is not None]
 
 
 def _open_all_outputs():
@@ -9817,13 +10112,19 @@ def _open_all_outputs():
     g["out_pvw"] = _ouvrir_sortie(SHM_OUT_PVW) if HAS_PVW else None
     for _k, v, shm in _ME_PVW_OUT:
         g[v] = _ouvrir_sortie(shm)
+    for a in state["auxes"]:              # Aux (0.23.83): <host>_aux<n>
+        g[a["var"]] = _ouvrir_sortie(a["shm"])
+    for _k, v, shm in _ME_PUB_OUT:        # program of M/E k published (0.23.83): <host>_me<k>
+        g[v] = _ouvrir_sortie(shm)
 
 
 out_pgm = out_clean = out_pvw = None     # sortie 1 ou PVW absents (0.23.53) : None, jamais un fantôme
 _open_all_outputs()
 log("mixer: outputs " + ", ".join("%d=%s%s" % (o["id"], o["shm"], " (tally)" if o["tally"] else "")
                                   for o in OUTPUTS)
-    + ("; PVW on output %d" % _PVW_BASE_INIT if HAS_PVW else "; no PVW output"), "info")
+    + ("; PVW on output %d" % _PVW_BASE_INIT if HAS_PVW else "; no PVW output")
+    + ("".join("; AUX %d=%s" % (a["id"], a["shm"]) for a in state["auxes"]))
+    + ("".join("; M/E %d program=%s" % (k, shm) for k, _v, shm in _ME_PUB_OUT)), "info")
 if SLICE_ON:
     log(f"mixer: slice mode on — {{SLICE_LINES}} lines/band ({{_SL_NB}} slices/frame), "
         "paced by the TAI grid, inputs read at slot minus their delay", "info")
@@ -9863,6 +10164,7 @@ ref_stall_t = 0.0                         # instant où la réf a cessé d'avanc
 last_cycle_t = start                      # début de la trame précédente (base de l'échéance réf)
 last_black = start                        # genlock : cadence du noir quand pas de réf
 empty_frame = _BLACK_B * (WIDTH * HEIGHT) + _NEUT_B * (2 * UV_W * UV_H)   # noir yuv
+_AUX_BLACK = np.frombuffer(empty_frame, dtype=np.uint8)                      # Aux on black (0.23.83)
 
 _pgm_thread_rt()       # before the first frame: the kernel team inherits it (cf. REAL-TIME PRIORITY)
 _http_ready.set()      # module entièrement défini : les handlers HTTP peuvent servir (cf. _http_ready)
@@ -9935,6 +10237,11 @@ while True:
         trans_preset  = _live_wipe_preset(trans.get("preset")) if trans is not None else None
         # M/E 2..4 (0.23.75) : figés dans le MÊME verrou — une prise liée part sur la même image.
         mes_now = [_me_latch(_k, _lnow) for _k in range(2, N_MES + 1)] if N_MES > 1 else None
+        # AUX (0.23.83) : sources figées au même latch ; un M/E pris par un Aux est composé.
+        auxes_now = [(a["id"], a["var"], a["src"]) for a in state["auxes"]]
+        # published M/E programs ride on the same path, keyed « me<k> » (never an Aux number)
+        auxes_now += [("me%d" % _k, _v, ME_SRC_BASE + _k) for _k, _v, _s in _ME_PUB_OUT]
+        _AUX_ME[0] = frozenset(x - ME_SRC_BASE for _n, _v, x in auxes_now if _is_me_src(x))
 
     # Capture ts_in par slot lu ce cycle (pour latence par câble)
     ts_in_per_slot = {{}}
@@ -9979,6 +10286,21 @@ while True:
         _tally_now = _tally_multi(_me_all, outs_now, _me_plan_now)
         if mes_now is None:
             _tally_now.pop("mes", None)        # 1 M/E : le tally garde la forme de 0.23.76
+    if auxes_now:
+        # Tally of each Aux (0.23.83): what its source shows — an input, an output's list, an M/E's program.
+        _tax = dict()
+        for _n, _v, _x in auxes_now:
+            if _x == SRC_BLACK:
+                _tax[str(_n)] = []
+            elif OUT_SRC_BASE <= _x < OUT_SRC_BASE + 1000:
+                _tax[str(_n)] = list((_tally_now.get("outputs") or dict()).get(str(_x - OUT_SRC_BASE), []))
+            elif _is_me_src(_x):
+                _tax[str(_n)] = list(((_tally_now.get("mes") or dict()).get(str(_x - ME_SRC_BASE)) or dict()).get("pgm", []))
+            else:
+                _tax[str(_n)] = [_x]
+        _tally_now["aux"] = dict((k_, v_) for k_, v_ in _tax.items() if not k_.startswith("me"))
+        if _ME_PUB_OUT:
+            _tally_now["me_published"] = dict((k_[2:], v_) for k_, v_ in _tax.items() if k_.startswith("me"))
 
     # ─ Cadence : genlock verrou sur l'entrée de RÉFÉRENCE (choix opérateur, FIXE), ou free-run ─
     # On émet 1 sortie par nouvelle trame de la réf (verrou 1:1, latence mini, pas de requantif). La
@@ -10183,6 +10505,9 @@ while True:
         delai_etage.observe(out_pgm, out_index, [])
         for _t, _o in enumerate(outs_now):
             _ecrire_sortie(_out_w(_o), _bufs.get(_t, yuv_bgd), out_index)
+        if _AUX_ON:                   # an Aux may copy one of these outputs (0.23.83)
+            _OUT_IDX[0] = out_index
+            _OUT_VIEWS.update((_o["id"], _bufs.get(_t, yuv_bgd)) for _t, _o in enumerate(outs_now))
         _vid_idle.set()     # sorties programme publiées : le plan de contrôle peut passer
         _pgm_commit_ms.append((time.time_ns() - ts_cycle_start) / 1e6)
         # PGM et CLEAN sont PUBLIÉS : les keyers du PVW ne retardent plus le programme (0.23.40,
@@ -10203,6 +10528,9 @@ while True:
                     yuv_pvw = _compose_keyers_whole(yuv_pvw, pvw_keyers, ts_in_per_slot)
                     _pvw_cost_ms = (time.time_ns() - _t_pv) / 1e6
             _ecrire_sortie(out_pvw,   yuv_pvw,   out_index)
+    if auxes_now and _OUT_IDX[0] is not None:
+        # AUX (0.23.83) : une copie par Aux, au numéro des sorties (retenu avec elles), trame publiée.
+        _aux_frame([(_v, _x) for _n, _v, _x in auxes_now], _OUT_IDX[0], _AUX_BLACK)
     ts_out = time.time_ns()
     _lt_end(_lt_t)
     if _DW is not None:
@@ -10246,6 +10574,9 @@ while True:
             _fps_last_idx = frame_index; _fps_last_t = _now
             metrics["frame_index"] = frame_index
             metrics["pgm"] = _src_pub(pgm)
+            if _aux_ms:
+                _am = list(_aux_ms)
+                metrics["aux_ms"] = dict(avg=round(sum(_am) / len(_am), 3), max=round(max(_am), 3), n=len(state["auxes"]))
             metrics["pvw"] = _src_pub(pvw)
             if N_MES > 1:
                 metrics["mes"] = dict(n=N_MES, frames=_me_stats["frames"], staged=_me_stats["staged"],

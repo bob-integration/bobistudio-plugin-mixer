@@ -350,6 +350,75 @@ window.MXLPlugins.mixer = (function () {
             const h=srcKeysHtml(row,n);
             if(el._mxKeys!==h){ el.innerHTML=h; el._mxKeys=h; }
         });
+        auxRowsRender(s);
+    }
+    // ─── AUX (0.23.83, Cyril 06/12 — « Il peut tout prendre ») ─────────────────────────────────────
+    // Zone REPLIABLE « Aux » au-dessus des bus (préférence du poste) : une rangée par Aux — son repère
+    // et son nom, puis ses sources dans l'ordre du pupitre : entrées | programmes des M/E (ré-entrée, en
+    // tirets) | sorties programme | Noir ; la puce LIEN s'il suit un bus. Un appui = une coupe, sur la
+    // même image. Touches de taille fixe, SHIFT de la rangée au-delà (sa page à elle).
+    let auxOpen=true, auxPages={};
+    try { auxOpen=localStorage.getItem('mx-aux-open')!=='0'; } catch (_) {}
+    function auxList(s){ return (s&&Array.isArray(s.auxes))?s.auxes:[]; }
+    function auxItems(s){
+        const out=Array.from({length:busN(s)},(_,i)=>({v:i, kind:'input'}));
+        if(nMes>1) for(let k=1;k<=nMes;k++) out.push({v:'me'+k, me:k, kind:'me'});
+        (Array.isArray(s.outputs)?s.outputs:[]).forEach(o=>out.push({v:'out'+o.id, kind:'output', name:o.name}));
+        out.push({v:'black', kind:'black'});
+        return out;
+    }
+    function auxRowsOf(s){
+        const items=auxItems(s), inputs=s.inputs||[], unw=T('plugin.mixer.unwired','non câblé');
+        return auxList(s).map(a=>{
+            const sel=a.source, tag='AUX '+a.id, act=v=>`__mx.auxPick(${a.id},${jsv(v)})`;
+            return {id:'mx-aux-'+a.id, bus:'aux', aux:a, sel, selIdx:items.findIndex(it=>String(it.v)===String(sel)), tag,
+                labelId:'mx-aux-'+a.id+'-label', busId:'aux'+a.id, n:items.length, shift:`__mx.auxShift(${a.id})`,
+                key:i=>{ const it=items[i], on=String(it.v)===String(sel), aria=T('plugin.mixer.aux_src_aria','{a} ← {s}').replace('{a}',tag);
+                    if(it.kind==='input') return busKeyHtml('aux',i,on,!!inputs[i],inputs[i]||unw,aria.replace('{s}','#'+(i+1)),act(i));
+                    if(it.kind==='me') return meKeyHtml('aux',it,on,false,act(it.v));
+                    const cap=it.kind==='black'?T('plugin.mixer.src_black','Noir'):it.name, sub=it.kind==='black'?'':T('plugin.mixer.aux_kind_out','sortie');
+                    return `<button type="button" class="ctl-bus ctl-bus--panel" data-bus="aux" data-src="${esc(String(it.v))}" role="radio" aria-checked="${on?'true':'false'}"
+                        aria-label="${esc(aria.replace('{s}',cap))}" title="${esc(aria.replace('{s}',cap))}" onclick="${act(it.v)}"><span class="ctl-bus-cap">${esc(cap)}${sub?`<small>${esc(sub)}</small>`:''}</span></button>`; }};
+        });
+    }
+    function auxRowHtml(row){
+        return `<div class="mx-bus-row mx-aux-row"><span class="ctl-bus-lab ctl-bus-lab--tag" data-bus="aux" id="${row.labelId}">${esc(row.tag)}</span><span class="mx-aux-name" title="${esc(row.aux.shm||'')}">${esc(row.aux.name)}</span>${lkEngine?linkSlotHtml(row.busId):''}
+            <div class="mx-bus-btns" id="${row.id}">${srcKeysHtml(row,row.n,auxPages[row.aux.id]||0)}</div></div>`;
+    }
+    function auxZoneHtml(s){
+        const rows=auxRowsOf(s); if(!rows.length) return '';
+        return `<section class="mx-aux-zone" id="mx-aux-zone" aria-label="Aux">
+            <button type="button" class="ctl-push ctl-push--small mx-aux-fold" aria-expanded="${auxOpen?'true':'false'}" aria-controls="mx-aux-rows" onclick="__mx.auxFold()">${
+                esc(T('plugin.mixer.aux_zone','Aux ({n})').replace('{n}',rows.length))} ${auxOpen?'▾':'▸'}</button>
+            <div class="mx-aux-rows" id="mx-aux-rows"${auxOpen?'':' hidden'}>${rows.map(auxRowHtml).join('')}</div></section>`;
+    }
+    function auxRowsRender(s){
+        s=s||state; if(!s) return;
+        auxRowsOf(s).forEach(row=>{
+            const el=$('#'+row.id); if(!el) return;
+            const h=srcKeysHtml(row,row.n,auxPages[row.aux.id]||0);
+            if(el._mxKeys!==h){ el.innerHTML=h; el._mxKeys=h; }
+        });
+    }
+    function auxShift(n){
+        const row=auxRowsOf(state||{}).find(r=>r.aux.id===n); if(!row) return;
+        const L=busLayout(row.n,busCap,auxPages[n]||0); if(!L.shift) return;
+        auxPages[n]=(L.page+1)%L.pages; auxRowsRender();
+    }
+    function auxFold(){
+        auxOpen=!auxOpen; try { localStorage.setItem('mx-aux-open', auxOpen?'1':'0'); } catch (_) {}
+        const r=$('#mx-aux-rows'); if(r) r.hidden=!auxOpen;
+        const b=$('.mx-aux-fold'); if(b&&b.setAttribute){ b.setAttribute('aria-expanded',auxOpen?'true':'false');
+            b.textContent=T('plugin.mixer.aux_zone','Aux ({n})').replace('{n}',auxList(state).length)+' '+(auxOpen?'▾':'▸'); }
+    }
+    async function auxPick(n,v){
+        const a=auxList(state).find(x=>x.id===n); if(!a||VMID==null) return;
+        a.source=v; auxRowsRender();
+        try{
+            const r=await fetch(`/api/containers/${VMID}/plugin/aux`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({aux:n, source:v})});
+            if(!r.ok){ let j={}; try { j=await r.json(); } catch (_) {} throw new Error(engineErr(j,r.status)); }
+            clearError();
+        }catch(e){ showError(T('plugin.mixer.aux_err','Aux : {msg}').replace('{msg}', e.message)); fetchState({fullRebuild:false}); }
     }
     // Nouvelle largeur de rangée : combien de touches tiennent ; la page garde sa première entrée visible.
     function busResize(width,keyW,gap){
@@ -560,7 +629,7 @@ window.MXLPlugins.mixer = (function () {
                     onclick="__mx.sideToggle()">${esc(T('plugin.mixer.side_open','Réglages'))}</button>
             </div>
             <div id="mx-atem-chip" class="meta" style="margin:4px 0"></div>
-            ${overflowNote}${multi&&!meStacked()?`<div id="mx-me-tabs-slot" class="mx-me-tabs-slot">${meTabsHtml()}</div>`:''}${above}${
+            ${overflowNote}${auxZoneHtml(s)}${multi&&!meStacked()?`<div id="mx-me-tabs-slot" class="mx-me-tabs-slot">${meTabsHtml()}</div>`:''}${above}${
                 multi?`<div id="mx-me-curhead" class="mx-me-curhead">${meHeadHtml(meCur,true)}</div>`:''}
             <div class="mx-transition-zone">${keyerRowsHtml(srcRows.slice(2),nT)}${tbarHtml()}
                 <div class="mx-me">
@@ -1704,11 +1773,12 @@ window.MXLPlugins.mixer = (function () {
     // un brouillon, appliqué par redéploiement (↻) après une confirmation qui liste les abonnés qui
     // seront débranchés (GET /api/containers/<vmid>/flow_consumers). Moteur plus ancien : la matrice
     // d'avant (PGM fixe, CLEAN par le booléen des keyers).
-    let outs=null, pvwBase=null, pvwShm=null, outMax=4, outNameMax=24, lastOutputs='', outDraft=null;
+    let outs=null, pvwBase=null, pvwShm=null, outMax=4, outMaxMe=4, outNameMax=24, lastOutputs='', outDraft=null;
     function outputsFromState(s){
         outs=Array.isArray(s.outputs)?s.outputs.map(o=>({id:o.id, name:o.name, shm:o.shm, tally:!!o.tally, layers:(o.layers||[]).slice(), me:o.me||1, table_id:o.table_id||null})):null;
         pvwBase=(s.pvw_base===undefined)?0:s.pvw_base; pvwShm=s.pvw_shm||null;
         outMax=(s.caps&&s.caps.max_outputs)||4; outNameMax=(s.caps&&s.caps.output_name_max)||24;
+        outMaxMe=(s.caps&&s.caps.max_outputs_per_me)||outMax;         // 0.23.83: 4 outputs PER M/E
         lastOutputs=JSON.stringify([s.outputs||null, s.pvw_base===undefined?0:s.pvw_base]);
     }
     function layerKey(i){ return i<keyers.length?`k${i+1}`:`d${i-keyers.length+1}`; }
@@ -1757,9 +1827,39 @@ window.MXLPlugins.mixer = (function () {
         return all?`<div class="mx-set-pvw">${h}</div>`:h;
     }
     // FORME (↻) : brouillon local, appliqué par redéploiement.
-    function outDraftReset(){ outDraft={list:outs.map(o=>({id:o.id, name:o.name, tally:o.tally, layers:o.layers.slice(), me:o.me||1})), pvw:pvwBase!=null, pvwBase:pvwBase}; }
+    function outDraftReset(){ outDraft={list:outs.map(o=>({id:o.id, name:o.name, tally:o.tally, layers:o.layers.slice(), me:o.me||1})), pvw:pvwBase!=null, pvwBase:pvwBase,
+        // 0.23.83 : les Aux (nom, source de départ, couleur de tally) et le programme publié des M/E 2..n
+        aux:auxList(state).map(a=>({id:a.id, name:a.name, source:a.source, tally:a.tally||'none'})),
+        pub:Array.from({length:Math.max(0,nMes-1)},(_,j)=>{ const d=meDoc(j+2)||{}; return {me:j+2, on:!!d.published, tally:d.publish_tally||'none'}; })}; }
+    // Name of a new PROGRAM output (0.23.83: never « AUX n », an Aux is another thing): « PGM » + the M/E
+    // (« PGM 2 » on M/E 2), then « … B », « … C » when taken.
+    function progName(used,me){
+        const base='PGM'+(me>1?' '+me:''), u=used.map(x=>String(x).trim().toUpperCase());
+        if(!u.includes(base)) return base;
+        for(const c of 'BCDEFGHIJ'){ const nm=base+(me>1?'':' ')+c; if(!u.includes(nm.toUpperCase())) return nm; }
+        return base+' X';
+    }
+    const AUX_MAX=8, AUX_COLS=[['none','plugin.mixer.aux_tally_none','aucun'],['red','plugin.mixer.tally_red','Rouge'],['green','plugin.mixer.tally_green','Vert']];
+    function auxColHtml(cur,act){
+        return AUX_COLS.map(([v,k,fb])=>`<button type="button" class="ctl-push ctl-push--led ctl-push--small" role="radio" aria-checked="${cur===v?'true':'false'}" aria-pressed="${cur===v?'true':'false'}"${
+            v==='red'?' style="--ctl-tone:var(--bus-pgm)"':v==='green'?' style="--ctl-tone:var(--bus-pvw)"':''} onclick="${act(v)}"><span class="ctl-led"></span>${esc(T(k,fb))}</button>`).join('');
+    }
+    function auxSrcOpts(cur){
+        return auxItems(state||{}).map(it=>{ const v=String(it.v), lab=it.kind==='input'?'#'+(it.v+1)+((state.inputs||[])[it.v]?' '+state.inputs[it.v]:'')
+            :it.kind==='me'?'M/E '+it.me:it.kind==='output'?it.name:T('plugin.mixer.src_black','Noir');
+            return `<option value="${esc(v)}"${String(cur)===v?' selected':''}>${esc(lab)}</option>`; }).join('');
+    }
+    function auxSet(i,f,v){ const a=outDraft&&outDraft.aux[i]; if(!a) return; a[f]=(f==='source'&&/^\d+$/.test(String(v)))?parseInt(v,10):v; if(f!=='name') outputsRender(); }
+    function auxAdd(){ if(!outDraft) outDraftReset(); if(outDraft.aux.length>=AUX_MAX) return;
+        outDraft.aux.push({id:null, name:'', source:0, tally:'none'}); outputsRender(); }
+    function auxRemove(i){ if(outDraft&&outDraft.aux[i]){ outDraft.aux.splice(i,1); outputsRender(); } }
+    function pubSet(k,f,v){ const p=outDraft&&outDraft.pub.find(x=>x.me===k); if(!p) return; p[f]=f==='on'?!p.on:v; outputsRender(); }
     // M/E d'une sortie (forme, ↻) : la changer vide ses couches (celles de l'autre M/E n'y existent pas).
-    function outMe(n,v){ const o=outDraft&&outDraft.list[n], k=parseInt(v,10); if(!o||o.id===0||!(k>=1&&k<=nMes)||k===o.me) return; o.me=k; o.layers=[]; outputsRender(); }
+    const outDraftOf=k=>outDraft.list.filter(o=>(o.me||1)===k).length;
+    // The M/E a new output goes to: the one the desk aims at, else the first with room (0.23.83: 4 per M/E).
+    function outAddMe(){ const pref=nMes>1?meCur:1; if(outDraftOf(pref)<outMaxMe) return pref;
+        for(let k=1;k<=nMes;k++) if(outDraftOf(k)<outMaxMe) return k; return 0; }
+    function outMe(n,v){ const o=outDraft&&outDraft.list[n], k=parseInt(v,10); if(!o||o.id===0||!(k>=1&&k<=nMes)||k===o.me||outDraftOf(k)>=outMaxMe) return; o.me=k; o.layers=[]; outputsRender(); }
     function outputsShapeHtml(){
         if(!outDraft) outDraftReset();
         const rows=outDraft.list.map((o,n)=>`<div class="mx-out-row">
@@ -1770,16 +1870,46 @@ window.MXLPlugins.mixer = (function () {
                 ${o.id===0?`<span class="meta">${esc(T('plugin.mixer.out_pgm_always','toujours là'))}</span>`
                     :`<button type="button" class="ctl-push ctl-push--small" onclick="__mx.outRemove(${n})">${esc(T('plugin.mixer.out_remove','Retirer'))}</button>`}
             </div>`).join('');
-        const full=outDraft.list.length>=outMax;
+        const full=!outAddMe();
+        const auxRows=outDraft.aux.map((a,i)=>`<div class="mx-out-row" data-aux-row="${i}">
+                <span class="ctl-bus-lab ctl-bus-lab--tag" data-bus="aux">${a.id!=null?'AUX '+a.id:esc(T('plugin.mixer.out_new','nouvelle'))}</span>
+                <input type="text" maxlength="${outNameMax}" value="${esc(a.name)}" placeholder="${esc(a.id!=null?'AUX '+a.id:'AUX')}" oninput="__mx.auxSet(${i},'name',this.value)"
+                    aria-label="${esc(T('plugin.mixer.aux_name','Nom de l\'Aux'))}">
+                <label class="mx-k-field"><span class="ctl-knob-name">${esc(T('plugin.mixer.aux_start','Source au démarrage'))}</span>
+                    <select class="ctl-select" onchange="__mx.auxSet(${i},'source',this.value)">${auxSrcOpts(a.source)}</select></label>
+                <span class="mx-out-tallycol" role="radiogroup" aria-label="${esc(T('plugin.mixer.aux_tally','Tally'))}">${auxColHtml(a.tally,v=>`__mx.auxSet(${i},'tally','${v}')`)}</span>
+                <button type="button" class="ctl-push ctl-push--small" onclick="__mx.auxRemove(${i})">${esc(T('plugin.mixer.out_remove','Retirer'))}</button>
+            </div>`).join('');
+        const pubRows=outDraft.pub.map(p=>`<div class="mx-out-row" data-pub-row="${p.me}">
+                <button type="button" role="switch" class="ctl-push ctl-push--led ctl-push--small" aria-pressed="${p.on?'true':'false'}" onclick="__mx.pubSet(${p.me},'on')"><span class="ctl-led"></span>${
+                    esc(T('plugin.mixer.pub_me','Publier le programme du M/E {k}').replace('{k}',p.me))}</button>
+                <span class="meta">${esc(p.on?(setupHost?setupHost+'_me'+p.me:'_me'+p.me):T('plugin.mixer.pub_off','non publié'))}</span>
+                ${p.on?`<span class="mx-out-tallycol" role="radiogroup" aria-label="Tally">${auxColHtml(p.tally,v=>`__mx.pubSet(${p.me},'tally','${v}')`)}</span>`:''}
+            </div>`).join('');
         return `<span class="mx-preset-section-label">${esc(T('plugin.mixer.out_shape','Sorties (↻ redéploiement)'))}</span>
             <p class="meta">${esc(T('plugin.mixer.out_shape_help','Ajouter, renommer ou retirer une sortie, ou le PVW, redémarre le mélangeur : l\'antenne est coupée quelques secondes. Le nom donne le flux : <machine>_<nom>.'))}</p>
             <div class="mx-out-rows">${rows}</div>
             <div class="mx-out-actions">
                 <button type="button" class="ctl-push ctl-push--small"${full?' disabled':''} onclick="__mx.outAdd()">${esc(T('plugin.mixer.out_add','Ajouter une sortie'))}</button>
-                <button type="button" role="switch" class="ctl-push ctl-push--led ctl-push--small" aria-pressed="${outDraft.pvw?'true':'false'}" onclick="__mx.outPvwToggle()"><span class="ctl-led"></span>${esc(T('plugin.mixer.out_pvw','Sortie PVW'))}</button>
+                <button type="button" role="switch" class="ctl-push ctl-push--led ctl-push--small" aria-pressed="${outDraft.pvw?'true':'false'}" onclick="__mx.outPvwToggle()"><span class="ctl-led"></span>${esc(T('plugin.mixer.out_pvw','Sortie PVW'))}</button>${
+                // the side panel keeps the outputs alone (0.23.82 to the byte); Liste ↻ (tab) also manages the Auxes and the M/E programs
+                outPart()==='list'?'':`
                 <button type="button" class="ctl-push ctl-push--small" onclick="__mx.outApply()">${esc(T('plugin.mixer.out_apply','Appliquer ↻'))}</button>
                 <button type="button" class="ctl-push ctl-push--small" onclick="__mx.outCancel()">${esc(T('plugin.mixer.out_cancel','Annuler'))}</button>
-            </div>`;
+            </div>`}${outPart()!=='list'?'':`
+            </div>
+            <span class="mx-preset-section-label">${esc(T('plugin.mixer.aux_title','Aux · source choisie en exploitation'))}</span>
+            <p class="meta">${esc(T('plugin.mixer.aux_help','Un Aux publie la source qu\'on lui donne au pupitre : une entrée, le programme d\'un M/E, une sortie programme ou du noir. Flux <machine>_aux<n>. Ajouter ou retirer un Aux redémarre le mélangeur.'))}</p>
+            <div class="mx-out-rows">${auxRows}</div>
+            <div class="mx-out-actions"><button type="button" class="ctl-push ctl-push--small"${outDraft.aux.length>=AUX_MAX?' disabled':''} onclick="__mx.auxAdd()">${
+                esc(T('plugin.mixer.aux_add','＋ Aux ({n}/{max})').replace('{n}',outDraft.aux.length).replace('{max}',AUX_MAX))}</button></div>
+            ${pubRows?`<span class="mx-preset-section-label">${esc(T('plugin.mixer.pub_title','Programmes des M/E'))}</span>
+            <p class="meta">${esc(T('plugin.mixer.pub_help','Le programme d\'un M/E (son fond et tous ses keyers, ce qu\'il donne en ré-entrée) peut être publié tel quel, sans sortie programme. Redémarre le mélangeur.'))}</p>
+            <div class="mx-out-rows">${pubRows}</div>`:''}
+            <div class="mx-out-actions">
+                <button type="button" class="ctl-push ctl-push--small" onclick="__mx.outApply()">${esc(T('plugin.mixer.out_apply','Appliquer ↻'))}</button>
+                <button type="button" class="ctl-push ctl-push--small" onclick="__mx.outCancel()">${esc(T('plugin.mixer.out_cancel','Annuler'))}</button>
+            </div>`}`;
     }
     function outputsRender(){
         const el=$('#mx-side-outputs'); if(!el) return;
@@ -1810,12 +1940,10 @@ window.MXLPlugins.mixer = (function () {
     function outName(n,v){ if(outDraft&&outDraft.list[n]) outDraft.list[n].name=v; }
     function outAdd(){
         if(!outDraft) outDraftReset();
-        if(outDraft.list.length>=outMax) return;
+        const me=outAddMe(); if(!me) return;
         // Nouvelle sortie : aucune couche (une couche s'ajoute à la seule sortie de base du PVW).
         // Nom par défaut : le premier « AUX n » libre (un nom en double donnerait le même flux).
-        const nm=n=>T('plugin.mixer.out_new_name','AUX {n}').replace('{n}',n), used=outDraft.list.map(o=>o.name.trim());
-        let n=1; while(used.includes(nm(n))) n++;
-        outDraft.list.push({id:null, name:nm(n), tally:false, layers:[], me:nMes>1?meCur:1});
+        outDraft.list.push({id:null, name:progName(outDraft.list.map(o=>o.name),me), tally:false, layers:[], me});
         outputsRender();
     }
     function outRemove(n){ if(outDraft&&outDraft.list[n]&&outDraft.list[n].id!==0){ outDraft.list.splice(n,1); outputsRender(); } }
@@ -1834,7 +1962,19 @@ window.MXLPlugins.mixer = (function () {
         const keep=new Map(outDraft.list.filter(o=>o.id!=null).map(o=>[o.id,o.name.trim()]));
         const lost=outs.filter(o=>!keep.has(o.id)||(keep.get(o.id)!==o.name&&outSlug(keep.get(o.id),o.id)!==outSlug(o.name,o.id))).map(o=>o.shm);
         if(pvwBase!=null&&!outDraft.pvw&&pvwShm) lost.push(pvwShm);
+        const keepAux=new Set(outDraft.aux.filter(a=>a.id!=null).map(a=>a.id));
+        auxList(state).forEach(a=>{ if(!keepAux.has(a.id)) lost.push(a.shm); });
+        outDraft.pub.forEach(p=>{ const d=meDoc(p.me)||{}; if(d.published&&!p.on&&d.published_shm) lost.push(d.published_shm); });
         return lost;
+    }
+    // Auxes and M/E programs in the request only when there are some / they change (otherwise the body of 0.23.82).
+    function outShapeExtra(){
+        const x={};
+        if(outDraft.aux.length||auxList(state).length)
+            x.auxes=outDraft.aux.map(a=>Object.assign({name:String(a.name||'').trim(), source:a.source, tally:a.tally}, a.id!=null?{id:a.id}:{}));
+        if(outDraft.pub.some(p=>{ const d=meDoc(p.me)||{}; return !!d.published!==!!p.on||(d.publish_tally||'none')!==p.tally; }))
+            x.me_publish=outDraft.pub.map(p=>({me:p.me, on:!!p.on, tally:p.tally}));
+        return x;
     }
     async function outApply(){
         if(VMID==null||!outDraft) return;
@@ -1847,7 +1987,7 @@ window.MXLPlugins.mixer = (function () {
         // demande la confirmation ↻ comme avant.
         try{
             const r0=await fetch(`/api/containers/${VMID}/control/outputs`,{method:'POST',headers:{'Content-Type':'application/json'},
-                body:JSON.stringify({outputs:list, pvw_base:pb})});
+                body:JSON.stringify(Object.assign({outputs:list, pvw_base:pb}, outShapeExtra()))});
             const d0=await r0.json().catch(()=>({}));
             if(r0.ok){
                 outDraft=null; clearError();
@@ -1874,7 +2014,7 @@ window.MXLPlugins.mixer = (function () {
         if(!ok) return;
         try{
             const r=await fetch(`/api/containers/${VMID}/control/outputs`,{method:'POST',headers:{'Content-Type':'application/json'},
-                body:JSON.stringify({outputs:list, pvw_base:pb, confirm:true})});
+                body:JSON.stringify(Object.assign({outputs:list, pvw_base:pb, confirm:true}, outShapeExtra()))});
             const d=await r.json().catch(()=>({}));
             if(!r.ok) throw new Error(d.error||('HTTP '+r.status));
             outDraft=null; clearError();
@@ -3868,6 +4008,7 @@ window.MXLPlugins.mixer = (function () {
         clickPgm,clickPvw,keyerCut,dskToggle,take,applyOverlayUrl,dissolveMsCommit,
         // Geste d'un DSK (0.23.52) : cut, auto, tie — même chemin que les touches de la rangée DSK.
         dskAct:(j,act)=>dskButton(j,act),
+        auxPick, auxShift, auxFold, auxSet, auxAdd, auxRemove, pubSet,
         tallySet,tallyMap,setView,sideToggle,sideClose,sideSecSet,sideEditKeyer,keyerRowPick,
         // Sorties programme (0.23.53) : couche × sortie, tally, base du PVW (à chaud) ; forme (↻).
         outLayer,outTally,outPvwBase,outName,outAdd,outRemove,outPvwToggle,outCancel,outApply,outMe,

@@ -54,6 +54,12 @@ def control_action(action, body, params, ctx):
         hot = {"outputs": [dict(id=o["id"], tally=o["tally"], layers=o["layers"]) for o in new["outputs"]],
                "pvw_base": new["pvw_base"]}
         res = {"params": new, "hot_endpoint": "/outputs", "hot_body": hot}
+        if new.get("auxes"):
+            hot["auxes"] = [dict(id=a["id"], name=a["name"], tally=a["tally"]) for a in new["auxes"]]
+            if [(a["id"], a["name"]) for a in effective_auxes("", params)] != [(a["id"], a["name"]) for a in new["auxes"]]:
+                res["refresh_wiring"] = True      # libellé d'un Aux : le sender NMOS est republié
+        if me_pub_ports("", new):
+            hot["me_publish"] = [dict(me=k, tally=col) for k, _s, col in me_pub_ports("", new)]
         if renamed:
             # 0.23.55 : LIBELLÉ seul (même flux) → à chaud : le moteur prend le nom, et l'orchestrateur
             # republie le libellé du sender NMOS (`refresh_wiring`) — aucune coupure.
@@ -104,7 +110,7 @@ def control_action(action, body, params, ctx):
 # `delays.outputs` par control.persist) ; ce document l'emporte sur `params.outputs` pour un même id.
 # Les deux copies de la règle (ici et dans script.py) sont tenues ensemble par
 # tests/verif_mixer_sorties.py : même slug, mêmes sorties effectives.
-MAX_OUTPUTS = 4
+MAX_OUTPUTS_PER_ME = 4               # 0.23.83: 4 outputs PER M/E (same rule as script.py)
 OUTPUT_ID_PGM, OUTPUT_ID_CLEAN, OUTPUT_ID_PVW = 0, 1, 2
 OUTPUT_NAME_MAX = 24
 _MAX_KEYERS, _MAX_DSK = 4, 2
@@ -132,6 +138,66 @@ def _int(v, dflt):
 
 _MAX_MES = 4
 OUTPUT_ID_ME_PVW = 100      # slot NMOS du PVW du M/E k >= 2 : 100 + k (0.23.75)
+# AUX (0.23.83) : bus de sortie dont la source se choisit en exploitation — même règles que le moteur
+# (script.py, _aux_init) : id 1..8, flux <hôte>_aux<id> (le NOM n'est qu'un libellé), couleur de tally.
+MAX_AUX = 8
+AUX_SLOT_BASE = 200         # slot NMOS d'un Aux : 200 + id (stable)
+AUX_TALLY = ("none", "red", "green")
+
+
+def effective_auxes(hostname, params):
+    """Aux tels que le moteur les aura : [{id, name, shm, source, tally}] (params `auxes`)."""
+    out = []
+    for d in (params or {}).get("auxes") or ():
+        if not isinstance(d, dict):
+            continue
+        n = _int(d.get("id"), 0)
+        if not 1 <= n <= MAX_AUX or any(a["id"] == n for a in out):
+            continue
+        col = str(d.get("tally") or "none").strip().lower()
+        out.append(dict(id=n, name=(str(d.get("name") or "").strip()[:OUTPUT_NAME_MAX] or "AUX %d" % n),
+                        shm=hostname + "_aux%d" % n, source=d.get("source", 0),
+                        tally=col if col in AUX_TALLY else "none"))
+    return sorted(out, key=lambda a: a["id"])
+
+
+def auxes_apply(want, params, hostname):
+    """Liste d'Aux demandée → (liste normalisée, forme changée : un Aux ajouté ou retiré).
+    Lève ValueError (message = code) : trop d'Aux, id en double, couleur ou nom illisible."""
+    if not isinstance(want, list) or len(want) > MAX_AUX:
+        raise ValueError("auxes: 0..%d required" % MAX_AUX)
+    cur = effective_auxes(hostname, params)
+    ids = set()
+    norm = []
+    for d in want:
+        if not isinstance(d, dict):
+            raise ValueError("auxes: object expected")
+        n = d.get("id")
+        if n is not None:
+            n = _int(n, 0)
+            if not 1 <= n <= MAX_AUX or n in ids:
+                raise ValueError("auxes: bad id %r" % (d.get("id"),))
+            ids.add(n)
+        col = str(d.get("tally") or "none").strip().lower()
+        if col not in AUX_TALLY:
+            raise ValueError("auxes: tally %r" % (d.get("tally"),))
+        src = d.get("source", 0)
+        if not isinstance(src, (int, str)) or isinstance(src, bool):
+            raise ValueError("auxes: source %r" % (src,))
+        norm.append(dict(id=n, name=str(d.get("name") or "").strip()[:OUTPUT_NAME_MAX], source=src, tally=col))
+    # Nouveaux : le plus petit id libre, sans reprendre un Aux qu'on vient de retirer (autre flux,
+    # mais même UUID NMOS) tant qu'il en reste un vraiment libre.
+    gone = set(a["id"] for a in cur) - ids
+    for d in norm:
+        if d["id"] is None:
+            free = [k for k in range(1, MAX_AUX + 1) if k not in ids and k not in gone] or \
+                   [k for k in range(1, MAX_AUX + 1) if k not in ids]
+            d["id"] = free[0]
+            ids.add(d["id"])
+        if not d["name"]:
+            d["name"] = "AUX %d" % d["id"]
+    norm.sort(key=lambda d: d["id"])
+    return norm, set(a["id"] for a in cur) != ids
 
 
 def n_mes(params):
@@ -159,6 +225,15 @@ def me_layer_keys(params, me):
     raw = _me_entry(params, me).get("n_keyers")
     nk = max(1, min(_MAX_KEYERS, _int(raw, 1) if raw not in (None, "") else 1))
     return ["k%d" % (i + 1) for i in range(nk)]
+
+
+OUTPUT_ID_ME_PUB = 150      # slot NMOS du programme publié du M/E k >= 2 : 150 + k (0.23.83)
+
+
+def me_pub_ports(hostname, params):
+    """Programmes publiés des M/E 2…4 (`mes[k].publish`, faux par défaut) : (k, flux, couleur de tally)."""
+    return [(k, hostname + "_me%d" % k, str(_me_entry(params, k).get("publish_tally") or "none"))
+            for k in range(2, n_mes(params) + 1) if _as_bool(_me_entry(params, k).get("publish", False))]
 
 
 def me_pvw_ports(hostname, params):
@@ -203,10 +278,12 @@ def effective_outputs(hostname, params):
             if not isinstance(d, dict):
                 continue
             oid = _int(d.get("id"), None)
-            if oid is None or oid < 0 or oid == OUTPUT_ID_PVW or oid in seen or len(outs) >= MAX_OUTPUTS:
+            if oid is None or oid < 0 or oid == OUTPUT_ID_PVW or oid in seen:
+                continue
+            me = _output_me(params, d)
+            if sum(1 for o in outs if o["me"] == me) >= MAX_OUTPUTS_PER_ME:
                 continue
             seen.add(oid)
-            me = _output_me(params, d)
             name = (str(d.get("name") or "").strip()[:OUTPUT_NAME_MAX]
                     or (("ME%d PGM" % me) if me != 1 else ("OUT %d" % oid)))
             shm = str(d.get("shm") or "").strip() or (hostname + "_" + output_slug(name, oid))
@@ -217,8 +294,9 @@ def effective_outputs(hostname, params):
                              layers=set(k for k in (d.get("layers") or ()) if k in mkeys), me=me))
         if not any(o["id"] == OUTPUT_ID_PGM for o in outs):
             outs.insert(0, dict(id=OUTPUT_ID_PGM, name="PGM", shm=params.get("shm_out_pgm") or (hostname + "_pgm"),
-                                tally=True, layers=set(keys)))
-            outs = outs[:MAX_OUTPUTS]
+                                tally=True, layers=set(keys), me=1))
+            _m1 = [o for o in outs if o["me"] == 1][MAX_OUTPUTS_PER_ME:]
+            outs = [o for o in outs if not any(o is x for x in _m1)]
         outs.sort(key=lambda o: o["id"])
         pvw = params.get("pvw_base", OUTPUT_ID_PGM) if "pvw_base" in params else OUTPUT_ID_PGM
         if pvw in _NONE:
@@ -302,8 +380,12 @@ def wiring_produces(hostname, params, produces):
     `tally_bus` « out:<id> » (sa liste dans /state.tally.outputs), `tally_counts` = sa case tally ;
     puis le PVW (slot 2) s'il existe."""
     multi = n_mes(params) > 1
+    aux_ports = [dict(essence="video", shm=a["shm"], label=a["name"], slot=AUX_SLOT_BASE + a["id"],
+                      tally_bus="aux:%d" % a["id"], tally_counts=a["tally"] != "none")
+                 for a in effective_auxes(hostname, params)]
     if not multi and (not isinstance((params or {}).get("outputs"), list) or not params["outputs"]):
-        return None
+        # ancien schéma : les trois ports statiques du manifeste — plus les Aux (0.23.83) s'il y en a
+        return (list(produces or ()) + aux_ports) if aux_ports else None
     outs, pvw = effective_outputs(hostname, params)
     ports = [dict(essence="video", shm=o["shm"], label=o["name"], slot=o["id"],
                   tally_bus="out:%d" % o["id"], tally_counts=bool(o["tally"])) for o in outs]
@@ -314,15 +396,18 @@ def wiring_produces(hostname, params, produces):
     # PVW des M/E 2…4 (0.23.75) : slot 100 + k, stable (UUID NMOS)
     for k, shm in (me_pvw_ports(hostname, params) if multi else ()):
         ports.append(dict(essence="video", shm=shm, label="PVW M/E %d" % k, slot=OUTPUT_ID_ME_PVW + k))
-    return ports
+    for k, shm, col in (me_pub_ports(hostname, params) if multi else ()):
+        ports.append(dict(essence="video", shm=shm, label="M/E %d" % k, slot=OUTPUT_ID_ME_PUB + k,
+                          tally_bus="mepub:%d" % k, tally_counts=col in ("red", "green")))
+    return ports + aux_ports
 
 
 def outputs_apply(body, params, hostname):
     """Nouvelle liste de sorties demandée (`body.outputs`, `body.pvw_base`) → (params, forme changée).
     Lève ValueError (message = code) sur une demande refusée ; RIEN n'est appliqué alors."""
     want = body.get("outputs")
-    if not isinstance(want, list) or not 1 <= len(want) <= MAX_OUTPUTS:
-        raise ValueError("outputs: 1..%d required" % MAX_OUTPUTS)
+    if not isinstance(want, list) or not 1 <= len(want) <= MAX_OUTPUTS_PER_ME * n_mes(params):
+        raise ValueError("outputs: 1..%d required" % (MAX_OUTPUTS_PER_ME * n_mes(params)))
     cur, cur_pvw = effective_outputs(hostname, params)
     ids = set()
     norm = []
@@ -349,6 +434,8 @@ def outputs_apply(body, params, hostname):
             raise ValueError("outputs: unknown layer in %r" % (lay,))
         norm.append(dict(id=oid, name=name, tally=bool(d.get("tally", oid == OUTPUT_ID_PGM)),
                          layers=(list(lay) if lay is not None else None), me=me))
+        if sum(1 for x in norm if x["me"] == me) > MAX_OUTPUTS_PER_ME:
+            raise ValueError("outputs: %d per M/E at most (M/E %d)" % (MAX_OUTPUTS_PER_ME, me))
     if OUTPUT_ID_PGM not in ids:
         raise ValueError("outputs: PGM (id 0) is always present")
     nxt = 3
@@ -397,8 +484,35 @@ def outputs_apply(body, params, hostname):
     new["delays"] = doc
     # Forme : id et flux de chaque sortie, PVW oui/non. Le NOM seul n'en fait plus partie (0.23.55) :
     # même flux → libellé appliqué à chaud (moteur, NMOS, page Câbles), cf. control_action.
+    # AUX (0.23.83) : la liste demandée (`body.auxes`) ; absente, celle d'avant. Ajouter ou retirer un
+    # Aux est une forme (un flux) ; son nom, sa couleur, sa source de départ : à chaud / params seuls.
+    aux_changed = False
+    if "auxes" in body:
+        new["auxes"], aux_changed = auxes_apply(body.get("auxes"), params, hostname)
+        if not new["auxes"]:
+            new.pop("auxes", None)
+    # Programme d'un M/E publié (0.23.83) : `body.me_publish` = [{me, on, tally}] — on/off est une forme
+    # (un flux <hôte>_me<k>), la couleur de tally non.
+    if isinstance(body.get("me_publish"), list) and n_mes(params) > 1:
+        raw = params.get("mes")
+        lst = [dict(d) if isinstance(d, dict) else {} for d in (raw if isinstance(raw, list) else [])]
+        while len(lst) < n_mes(params):
+            lst.append({})
+        for d in body["me_publish"]:
+            k = _int((d or {}).get("me"), 0) if isinstance(d, dict) else 0
+            if not 2 <= k <= n_mes(params):
+                raise ValueError("me_publish: unknown me %r" % ((d or {}).get("me"),))
+            if "on" in d:
+                if _as_bool(lst[k - 1].get("publish", False)) != bool(d["on"]):
+                    aux_changed = True
+                lst[k - 1]["publish"] = bool(d["on"])
+            if "tally" in d:
+                if str(d["tally"]) not in AUX_TALLY:
+                    raise ValueError("me_publish: tally %r" % (d["tally"],))
+                lst[k - 1]["publish_tally"] = str(d["tally"])
+        new["mes"] = lst
     shape = lambda outs, p: ([(o["id"], o["shm"]) for o in outs], p is not None)   # noqa: E731
-    changed = shape(cur, cur_pvw) != shape(new["outputs"], pvw)
+    changed = shape(cur, cur_pvw) != shape(new["outputs"], pvw) or aux_changed
     # Le M/E d'une sortie (0.23.75) fait partie de la forme : la changer redéploie.
     changed = changed or ([(o["id"], o.get("me", 1)) for o in cur]
                           != [(o["id"], o.get("me", 1)) for o in new["outputs"]])
@@ -514,6 +628,15 @@ def _mes_value(v):
             if not isinstance(d["pvw"], bool):
                 raise ValueError("structure.mes.%d.pvw" % (j + 1))
             e["pvw"] = d["pvw"]
+        # its program published as <hôte>_me<k> (0.23.83, M/E 2..4) and that stream's tally colour
+        if j and "publish" in d:
+            if not isinstance(d["publish"], bool):
+                raise ValueError("structure.mes.%d.publish" % (j + 1))
+            e["publish"] = d["publish"]
+        if j and "publish_tally" in d:
+            if str(d["publish_tally"]) not in AUX_TALLY:
+                raise ValueError("structure.mes.%d.publish_tally" % (j + 1))
+            e["publish_tally"] = str(d["publish_tally"])
         out.append(e)
     return out
 
@@ -531,7 +654,8 @@ def mes_shape(params):
     """What of the M/Es a RESTART decides (0.23.76): their number, the keyers and the PVW flag of each
     M/E k >= 2 (M/E 1: its keyers are `n_keyers`, its PVW `pvw_base`)."""
     n = n_mes(params)
-    return [n] + [(me_layer_keys(params, k), _as_bool(_me_entry(params, k).get("pvw", False)))
+    return [n] + [(me_layer_keys(params, k), _as_bool(_me_entry(params, k).get("pvw", False)),
+                   _as_bool(_me_entry(params, k).get("publish", False)))
                   for k in range(2, n + 1)]
 
 
@@ -702,4 +826,11 @@ def setup_apply(body, params, ctx):
     res = {"params": new, "hot_endpoint": "/outputs", "hot_body": hot, "restart": False}
     if renamed:
         res["refresh_wiring"] = True
+    if new.get("auxes"):
+        hot["auxes"] = [dict(id=a["id"], name=a["name"], tally=a["tally"]) for a in new["auxes"]]
+        if [(a["id"], a["name"]) for a in effective_auxes("", params)] != [(a["id"], a["name"]) for a in new["auxes"]]:
+            res["refresh_wiring"] = True
+    pubs = me_pub_ports("", new)
+    if pubs:
+        hot["me_publish"] = [dict(me=k, tally=col) for k, _s, col in pubs]
     return res
