@@ -1,7 +1,10 @@
 {
-  "version": "0.23.81",
-  "date": "2026-11-29",
+  "version": "0.23.82",
+  "date": "2026-12-06",
   "changes": {
+    "Aide : piloter depuis un outil externe (0.23.82)": [
+      "Nouvelle section de l'aide : les deux adresses d'un outil externe (celle du conteneur, /api/instances/<uuid>/plugin/…, et celle de l'emplacement, /api/roles/<n>/plugin/…), les ordres /pvw, /pgm, /take, /mix et /targets avec un exemple de corps (entrées comptées à partir de 0), le paramètre me, et le flux d'état /events avec ses champs principaux. Aucun changement du moteur ni de l'interface."
+    ],
     "Réglages : bloc transition, sorties par M/E, surface DVE (0.23.81)": [
       "Onglet Réglages, page TRANS : tous les réglages du bloc transition du M/E visé — type (Dissolve, Additif, Wipe), transition suivante (BGD, KEY n), durée, LIÉ (plusieurs M/E), forme et sens du volet (NORM, N/R, REV), puis la douceur, la géométrie, la bordure et les volets composés ; la consigne « choisissez le type Wipe dans le bloc transition » disparaît de l'onglet. Ni CUT, ni AUTO, ni T-barre, ni touches de bus : ils restent en Exploitation. Mêmes gestes et mêmes appels que le bloc (me du M/E de la zone), sans id en double.",
       "Onglet Réglages, groupe Sorties : une touche par M/E (sa matrice couches × sorties, celles qui prennent ce M/E ; DSK au M/E 1 seulement, comme le moteur) et une touche « Liste ↻ » pour tout le mélangeur (ajouter, renommer, retirer une sortie, son M/E, sortie PVW, « PVW basé sur », Appliquer ↻ / Annuler). Les touches PGM / CLEAN / EN, qui ouvraient la même page, disparaissent ; la page des sorties est sur une seule colonne (« PVW basé sur » ne se voit plus deux fois).",

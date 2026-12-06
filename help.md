@@ -521,6 +521,30 @@ ne change pas le M/E du pupitre.
   (0 = automatique), puis automatique (1). Lu au démarrage ; même nombre pour le PGM et le PVW
   (`per_team: false`) tant que le noyau C n'a qu'un compte global.
 
+## Piloter depuis un outil externe
+
+Un contrôleur de régie pilote le mélangeur par l'API de l'orchestrateur : jeton, adresse par
+emplacement et flux d'état sont décrits dans l'Aide, article *Piloter depuis un outil externe*.
+Les chemins ci-dessous se placent après l'adresse du mélangeur : `/api/instances/<identifiant>/plugin`
+(ce conteneur) ou `/api/roles/<numéro>/plugin` (son emplacement). Les deux se copient dans
+**Réglages du conteneur → Pilotage externe**.
+
+| Ordre | Corps | Effet |
+|---|---|---|
+| `POST /pvw` | `{"input": 2}` | Entrée en preview (les entrées se comptent **à partir de 0**) |
+| `POST /pgm` | `{"input": 0}` | Entrée au programme, sans transition |
+| `POST /take` | `{}` ou `{"duration_ms": 0}` | AUTO à la durée par défaut ; `0` = CUT |
+| `POST /mix` | `{"alpha": 0.4}` | Position de la T-bar, de 0 à 1 |
+| `POST /targets` | `{"bgd": true, "keyer2": false}` | Ce que la prochaine transition emporte (fond, keyers) |
+
+Avec plusieurs M/E, `"me": 2` dans le corps vise le M/E 2 (1 par défaut). Les autres ordres
+(keyers, DSK, volets, sorties…) sont listés dans `control.endpoints` du `plugin.json`.
+
+**L'état** se reçoit par `GET /events` (flux SSE, document complet à chaque changement) ; c'est
+le même document que `GET /state`. Champs principaux : `pgm` et `pvw` (numéros d'entrée),
+`transition` (`null` au repos, sinon `start`, `duration_ms`, `elapsed_ms`, `from_idx`, `to_idx`),
+`manual_mix` (T-bar en cours), `transition_targets`, `keyers`, `dsks`, `outputs`.
+
 ## Notes
 
 - La durée de dissolve par défaut et l'habillage (DSK 1) se règlent aussi à chaud (rubrique Composition) et sont persistés.
