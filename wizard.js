@@ -3,7 +3,7 @@
 // Auteur : Cyril Mazouer, pour le compte de BOBI SAS
 // Distribué sous licence GNU GPL v3 (ou ultérieure) ; voir le fichier LICENSE.
 
-// Mélangeur — ASSISTANT DE CONFIGURATION (0.23.56, décisions de Cyril du 29/10, maquette v3).
+// Mélangeur — ASSISTANT DE CONFIGURATION (0.23.56, décisions du 29/10, maquette v3).
 // Chargé à la demande par control.js (manifeste ui.wizard_js) : à la PREMIÈRE OUVERTURE d'un mélangeur
 // neuf (marqueur `setup_pending`, posé par le formulaire de création) pour qui a le droit de déployer,
 // puis par ⚙ → Assistant. Le SCHÉMA est l'interface : fond en ligne basse (entrées → BGD A/B →
@@ -15,7 +15,7 @@
 //     sauf à la première configuration) ;
 //   · à chaud, les endpoints HABITUELS : /plugin/keyer/type|input|web, /plugin/dsk/<n>/…,
 //     /plugin/latency (délai par défaut), /plugin_config (tally), /api/atem/assign (pupitre).
-// 0.23.57 (retours de Cyril, 30/10) : la TRANSITION n'est plus réglée ici — « c'est de l'exploitation
+// 0.23.57 (retours du 30/10) : la TRANSITION n'est plus réglée ici — « c'est de l'exploitation
 // de dire si on veut un mix ou un wipe » ; son bloc reste DESSINÉ (chemin du signal) mais renvoie à la
 // rubrique Transitions. Les SOURCES SYNCHRONES ont leur encart dans le panneau des entrées : ce que
 // c'est, l'état mesuré (entrées en retard sur le délai par défaut, /state.unsync_inputs), le délai
@@ -315,7 +315,7 @@ window.MXLMixerWizard = (function () {
         c.mes = c.mes || [];
         while (meCount(c) < n) {
             const k = meCount(c) + 1, l = { uid: uid('m' + k + 'k'), from: null, t: 'dve', fill: 0, key: 0, url: '' };
-            // 0.23.83 (Cyril, 06/12): a new M/E adds NO output — its internal program is a source of the
+            // 0.23.83 (06/12): a new M/E adds NO output — its internal program is a source of the
             // other M/Es at once; publishing it is a toggle (`pub`), or a program output / an Aux.
             c.mes.push({ keyers: [l], pvw: false, pub: false, pubTally: 'none' });
         }
@@ -652,7 +652,7 @@ window.MXLMixerWizard = (function () {
             ${pSync()}
             <div class="mxw-help">${esc(t('inputs_cabling', 'Les sources se câblent dans la page Câbles ; les groupes de délai, dans l\'onglet Entrées & délais.'))}</div>`;
     }
-    // SOURCES SYNCHRONES (0.23.57) — retour de Cyril : « il faut être alerté dessus pour savoir que
+    // SOURCES SYNCHRONES (0.23.57) — retour : « il faut être alerté dessus pour savoir que
     // ça existe et que ça se règle ». Une phrase, l'état mesuré, le délai par défaut (à chaud) et le
     // renvoi vers l'onglet Entrées & délais, où se règlent les groupes.
     function pSync() {
@@ -811,7 +811,7 @@ window.MXLMixerWizard = (function () {
         return `<aside class="mxw-ctx" aria-label="${esc(ttl)}"><div class="mxw-ctx-h"><span class="mxw-ctx-t">${esc(ttl)}</span>${push('close', '', '✕', 'ctl-push--small', ` aria-label="${esc(t('close_panel', 'Fermer le panneau'))}"`)}</div>${b}</aside>`;
     }
 
-    /* ── fil guidé : bandeau d'étapes AU-DESSUS du schéma (0.23.63, option B de Cyril, 31/10) ──
+    /* ── fil guidé : bandeau d'étapes AU-DESSUS du schéma (0.23.63, option B, 31/10) ──
        La bulle flottante posée sur le schéma masquait ce qu'il fallait voir (à l'étape Couches :
        « ＋ keyer », Keyer 1, « ＋ DSK », DSK 1). Désormais : les étapes en pastilles cliquables sur la
        ligne du titre, un bandeau d'une ligne (titre, une phrase, actions de l'étape, ‹ et Suivant), et

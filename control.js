@@ -77,7 +77,7 @@ window.MXLPlugins.mixer = (function () {
     // les autres voient « en attente de configuration ». Un mélangeur sans ce marqueur (déployé avant)
     // est configuré : ni ouverture automatique ni bandeau, l'assistant reste au ⚙ → Assistant.
     let setupPending = false, setupParams = null, setupHost = '', wizRoot = null, wizApi = null, wizLoadP = null, setupBanner = null;
-    // ── PLUSIEURS M/E (0.23.76, étape 2 ; décisions de Cyril du 28/11) ──────────────────────────────
+    // ── PLUSIEURS M/E (0.23.76, étape 2 ; décisions du 28/11) ──────────────────────────────
     // Le moteur porte 1 à 4 M/E (/state.n_mes, /state.mes[]). Le PUPITRE COMPLET (bus, keyers, T-barre,
     // transition, panneau de réglages) vise UN M/E, `meCur` : la page lui donne la vue de ce M/E
     // (meView : les champs du M/E à la place de ceux du M/E 1) et chaque geste porte `me` (meBody).
@@ -229,7 +229,7 @@ window.MXLPlugins.mixer = (function () {
         return `<button type="button" class="ctl-bus ctl-bus--panel mx-slot-btn${wired?'':' ctl-bus--unwired'}" data-bus="${bus}" data-idx="${i}"${extra||''}
             role="radio" aria-checked="${on?'true':'false'}" aria-label="${esc(aria)}" onclick="${action}"><span class="ctl-bus-cap">#${i+1}<small>${esc(label)}</small></span></button>`;
     }
-    // ─── Rangées de SOURCES paginées (0.23.66, décision de Cyril du 31/10) ─────────────────────────
+    // ─── Rangées de SOURCES paginées (0.23.66, décision du 31/10) ─────────────────────────
     // Touches à taille FIXE (catalogue). On compte ce qui tient dans la rangée (busFit) ; si toutes les
     // entrées tiennent, pas de SHIFT. Sinon n−1 entrées + SHIFT (touche du catalogue, au bout), qui
     // passe aux n−1 suivantes — verrouillé, il boucle sur les pages s'il y en a plus de deux, et son
@@ -352,7 +352,7 @@ window.MXLPlugins.mixer = (function () {
         });
         auxRowsRender(s);
     }
-    // ─── AUX (0.23.83, Cyril 06/12 — « Il peut tout prendre ») ─────────────────────────────────────
+    // ─── AUX (0.23.83, 06/12 — « Il peut tout prendre ») ─────────────────────────────────────
     // Zone REPLIABLE « Aux » au-dessus des bus (préférence du poste) : une rangée par Aux — son repère
     // et son nom, puis ses sources dans l'ordre du pupitre : entrées | programmes des M/E (ré-entrée, en
     // tirets) | sorties programme | Noir ; la puce LIEN s'il suit un bus. Un appui = une coupe, sur la
@@ -467,7 +467,7 @@ window.MXLPlugins.mixer = (function () {
     function meScoped(path){ return !/^(dsk\/|outputs|delays|me\/|latency|log_level|overlay|library\/)/.test(String(path||'')); }
     function meBody(path,body){ return (nMes>1&&meCur!==1&&meScoped(path))?Object.assign({},body||{},{me:meCur}):body; }
     function meScope(){ return 'mx-me:'+(SCOPE||('vmid'+VMID)); }
-    // Disposition : empilée jusqu'à 2 M/E, onglets au-delà (décision de Cyril du 28/11).
+    // Disposition : empilée jusqu'à 2 M/E, onglets au-delà (décision du 28/11).
     function meStacked(){ return nMes===2; }
     function meAirOf(k){ const r=meRaw&&meRaw.me&&meRaw.me[String(k)]; return !!(r&&r.on_air); }
     function meTabsHtml(){
@@ -737,7 +737,7 @@ window.MXLPlugins.mixer = (function () {
     const COMP_KNOBS=[{f:'softness', g:'geo', label:['plugin.mixer.softness','Douceur'], min:0, max:1, step:0.01, def:0.10, fmt:'pct'}].concat(WIPE_KNOBS);
     let compLib={}, compNamesSeen=null, compDraft=null, compOpen=false, compSel=null, compAnim=true, compT=0;
     let compCtl=[], compCurves=null, compFader=null, compTicking=false, compRaf=0, compT0=0;
-    // Bibliothèque COMMUNE (0.23.54, décision de Cyril du 29/10) : celle de l'INSTALLATION, partagée
+    // Bibliothèque COMMUNE (0.23.54, décision du 29/10) : celle de l'INSTALLATION, partagée
     // par tous les mélangeurs (app/plugin_library.py, genre wipe_composite). Lecture au login ;
     // enregistrer, supprimer et rappeler sous le droit opérateur (plugins.operate) — l'orchestrateur
     // décide, l'interface traduit son refus. Un rappel COPIE le volet ici (jamais un lien) : supprimé
@@ -1339,7 +1339,7 @@ window.MXLPlugins.mixer = (function () {
             secs.map(([k,l])=>`<button type="button" class="ctl-segtab${k===cur?' on':''}" role="tab" data-sec="${k}"
                 aria-selected="${k===cur}" onclick="__mx.sideSecSet('${k}')">${esc(l)}</button>`).join('')}</div>`;
     }
-    // ─── « RÉGLAGES » TAB, FULL SCREEN (0.23.80, variant A chosen by Cyril on 29/11) ─────────────────
+    // ─── « RÉGLAGES » TAB, FULL SCREEN (0.23.80, variant A chosen on 29/11) ─────────────────
     // « Simple access, always at the same place »: a fixed column of zones on the left — one group per
     // M/E (TRANS, KEY 1..n), « Aval » (DSK 1..n), « Sorties » (one key per output), « Tout le mélangeur »
     // (links and tables, tally, structure ↻) — and the page of the zone on the right. The page is NOT a
@@ -1548,7 +1548,7 @@ window.MXLPlugins.mixer = (function () {
             <p class="meta">${esc(T('plugin.mixer.out_help','Le PGM porte tous les keyers à l\'antenne ; la sortie CLEAN, seulement ceux allumés ici.'))}</p>
             <table class="mx-xp-table"><thead><tr><th scope="col">${esc(T('plugin.mixer.side_keyer','Keyer'))}</th>${th}</tr></thead><tbody>${rows}</tbody></table>`;
     }
-    // ─── LIENS DE BUS ET TABLES DE SUBSTITUTION (0.23.77, décisions de Cyril du 28/11) ─────────────
+    // ─── LIENS DE BUS ET TABLES DE SUBSTITUTION (0.23.77, décisions du 28/11) ─────────────
     // Tout se règle ICI, au ⚙ (rubrique « Liens »), à chaud : les TABLES nommées (source → remplaçante,
     // et que faire d'une source absente : même source / ne bouge pas / noir), les LIENS (meneur →
     // suiveur, table, AUTO du meneur : coupe à la fin ou même transition, actif) et la TABLE DE CHAQUE
@@ -2316,7 +2316,7 @@ window.MXLPlugins.mixer = (function () {
             ${btn('fill', lin?T('plugin.mixer.k_fill','Fill'):T('plugin.mixer.k_source','Source'), T('plugin.mixer.k_row_fill_tip','Afficher au pupitre la rangée de sources de ce keyer'))}
             ${lin?btn('key', T('plugin.mixer.k_key','Key'), T('plugin.mixer.k_row_key_tip','Afficher au pupitre la rangée key de ce keyer (linear)')):''}</div>`;
     }
-    // ─── AUTOMATIQUE SELON LA SOURCE (0.23.78, décisions de Cyril du 28/11) ───────────────────────
+    // ─── AUTOMATIQUE SELON LA SOURCE (0.23.78, décisions du 28/11) ───────────────────────
     // Une liste de sources par couche, cochée ICI (⚙, rubrique du keyer ou du DSK) : quand le fond PGM
     // de son M/E (le M/E 1 pour un DSK) change, la couche s'allume si la nouvelle source est cochée,
     // s'éteint sinon — au CUT, et avec l'AUTO ou la T-barre. Au pupitre, seulement la puce AUTO de la
@@ -2329,7 +2329,7 @@ window.MXLPlugins.mixer = (function () {
         return `<button type="button" role="switch" class="ctl-push ctl-push--led ctl-push--small mx-kf-chip" data-kact="kfon" data-k="${i}"
             aria-pressed="${k.follow?'true':'false'}" title="${esc(tip)}" aria-label="${esc(tip)}"><span class="ctl-led"></span>${esc(T('plugin.mixer.kf_chip','AUTO'))}</button>`;
     }
-    // 0.23.81 (Cyril, 29/11): the rule is set on its own page, « Allumage auto » (Tout le mélangeur) —
+    // 0.23.81 (29/11): the rule is set on its own page, « Allumage auto » (Tout le mélangeur) —
     // with 20 inputs and several M/E the list did not fit in a keyer page. Here only a reminder when a
     // rule is on, and the way to that page on this layer.
     function kfSideHtml(s,k,i,dsk){
@@ -3419,7 +3419,7 @@ window.MXLPlugins.mixer = (function () {
         fetchState({fullRebuild:true});
     }
     // ─── Sources non synchrones (0.23.57) ─────────────────────────────────────────────────────
-    // Retour de Cyril (30/10) : « il faut être alerté dessus pour savoir que ça existe et que ça se
+    // Retour du 30/10 : « il faut être alerté dessus pour savoir que ça existe et que ça se
     // règle ». Le moteur signale dans /state.unsync_inputs les entrées SANS groupe en retard sur le
     // délai par défaut (hystérésis côté moteur : la liste ne change qu'à une transition). Bandeau en
     // tête de la vue d'exploitation, avec le chemin vers l'onglet Entrées & délais ; l'onglet a déjà
@@ -3579,7 +3579,7 @@ window.MXLPlugins.mixer = (function () {
     function keyerKnobDragging(){ return keyerKnobs.some(x=>x.el.classList&&x.el.classList.contains('ctl-dragging')); }
 
     // ─── SURFACE DVE (0.23.61) : la base commune des éditeurs (BobiEditor.surface) ──────────────
-    // Décision de Cyril du 30/10 : un seul éditeur, les mêmes gestes partout. Chaque couche DVE
+    // Décision du 30/10 : un seul éditeur, les mêmes gestes partout. Chaque couche DVE
     // (keyers et DSK) est un rectangle d'un cadre au format de la sortie. Sélection (Maj ou Ctrl/⌘,
     // référence = DERNIER touché, qui devient la couche affichée au panneau), glisser, poignée au
     // format de la source (Alt = autour du centre), aimant, flèches, aligner / même taille /

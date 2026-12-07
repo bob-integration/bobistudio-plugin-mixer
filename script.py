@@ -309,7 +309,7 @@ _sl_grouping = dict(pgm=dict(grouped=0, fine=0, mixed=0), pvw=dict(grouped=0, fi
 _pgm_first_ms = deque(maxlen=50)   # ms : ouverture de trame → commit de la 1re tranche PGM (aval)
 
 
-# ─── IMAGE MANQUANTE : RECOPIE ou NOIR (0.23.60, décision de Cyril du 2026-10-30) ─────────────
+# ─── IMAGE MANQUANTE : RECOPIE ou NOIR (0.23.60, décision du 2026-10-30) ─────────────
 # Une capture DeckLink qui reçoit une trame à plus d'un créneau de retard SAUTE son index et laisse
 # un TROU (elle ne fabrique volontairement rien : le trou est l'information). Lu ici, ce trou ne
 # rendait AUCUN grain : le fond passait au NOIR (`S is None` du mode tranche, `empty_frame` de
@@ -638,7 +638,7 @@ if _NK_ASKED != N_KEYERS:
     CONFIG_WARNING = (CONFIG_WARNING + " ; " + _nk_warn) if CONFIG_WARNING else _nk_warn
     log("CONFIG: n_keyers=%s out of range (1..%d), %d keyer(s) applied"
         % (_NK_RAW, MAX_KEYERS, N_KEYERS), "warning")
-# ─── SEVERAL M/Es IN ONE MIXER (0.23.75, 2026-11-28, Cyril's decisions) ──────────────────────
+# ─── SEVERAL M/Es IN ONE MIXER (0.23.75, 2026-11-28, decisions) ──────────────────────
 # `mes` (absent = 1 M/E = the mixer as it always was): 1 to MAX_MES M/Es, all sharing the
 # mixer's inputs, format and delay groups. Each M/E has its BGD A/B (PGM/PVW buses), its own
 # transition and T-bar, its keyers (1-4, any type), its NEXT TRANSITION, an optional PVW output
@@ -647,7 +647,7 @@ if _NK_ASKED != N_KEYERS:
 # config without `mes` reads exactly as before. M/E k >= 2 lives in `state["mes"][k - 2]`, a
 # dict with the SAME keys, so every M/E-scoped helper reads either through _M() (cf. _me_ctx).
 # DSKs stay GLOBAL, after M/E 1, on outputs of M/E 1 only; TIE follows M/E 1's transition.
-# RE-ENTRY (free graph, Cyril's choice): the program of any M/E — its BGD and ALL its visible
+# RE-ENTRY (free graph, decided): the program of any M/E — its BGD and ALL its visible
 # keyers, never a DSK — is a source ("me<k>") on the buses and the keyer fill/key of another M/E.
 # A selection that would close a loop is REFUSED (409 `me_cycle`, the loop named), never applied;
 # the compute order is the topological order of the selections, re-derived from the frame latch.
@@ -708,7 +708,7 @@ def _me_cfg_nk(j):
 ME_N_KEYERS = [_me_cfg_nk(j) for j in range(N_MES)]
 # PVW published per M/E: on for M/E 1 (whose PVW keeps its own rule, `pvw_base`), off for the others.
 ME_PVW = [_as_bool(_MES_CFG[j].get("pvw", j == 0)) for j in range(N_MES)]
-# PROGRAM of an M/E PUBLISHED (0.23.83, Cyril, 06/12): its internal program (background + all its keyers,
+# PROGRAM of an M/E PUBLISHED (0.23.83, 06/12): its internal program (background + all its keyers,
 # what it re-enters as) as a stream of its own, <host>_me<k> — off by default, M/E 2..n only (M/E 1's
 # program is what its program outputs show). Its tally colour: none / red / green (default none).
 ME_PUB = [j > 0 and _as_bool(_MES_CFG[j].get("publish", False)) for j in range(N_MES)]
@@ -1322,7 +1322,7 @@ _web_limit_init()
 # sauvegardes et copier-coller de keyer gardent leur sens) ; tout le reste vit dans `layers`.
 # Une couche qui n'est sur AUCUNE sortie au démarrage (keyer ou DSK ajouté au redéploiement) va sur
 # la sortie de base du PVW, seule (décision du 29/10).
-# 0.23.83 (Cyril, 06/12: « un Clean sur le M/E 2, et plusieurs PGM au choix ») — the limit is 4
+# 0.23.83 (06/12: « un Clean sur le M/E 2, et plusieurs PGM au choix ») — the limit is 4
 # outputs PER M/E (each M/E its PGM, a Clean, AUXes); MAX_OUTPUTS stays the mixer's ceiling (4 × M/Es).
 MAX_OUTPUTS_PER_ME = 4
 MAX_OUTPUTS = MAX_OUTPUTS_PER_ME * MAX_MES
@@ -1963,7 +1963,7 @@ def _me_break_loops():
 _me_break_loops()
 
 
-# ─── BUS LINKS AND SUBSTITUTION TABLES (0.23.77, 2026-11-28, Cyril's decisions) ───────────────
+# ─── BUS LINKS AND SUBSTITUTION TABLES (0.23.77, 2026-11-28, decisions) ───────────────
 # TABLES — named, owned by the mixer: rows « source → replacement » (sources = the inputs, "me<k>"
 # and "black"), and for each table what a source it does NOT list gives on a LINK: `same` (that same
 # source), `hold` (the follower does not move) or `black`. On an OUTPUT, a source a table does not
@@ -1983,7 +1983,7 @@ _me_break_loops()
 # OUTPUT TABLE — an output may carry a table: in ITS image only, every source the table lists is
 # replaced at once — background (both sides of a transition), fill and key of keyers and DSKs — and
 # INSIDE the M/Es re-entered in it (that M/E is recomposed for this output: a VIRTUAL M/E, cf.
-# VME_STRIDE, cost accepted by Cyril). The desk does not move. The output's tally lists the
+# VME_STRIDE, cost accepted). The desk does not move. The output's tally lists the
 # sources REALLY in its image (the replacements). No table on any output: the frame path is the
 # one of 0.23.76, byte for byte.
 # Everything is set HOT (POST /tables, POST /links, POST /outputs {{table}}) and persisted with the
@@ -2564,7 +2564,7 @@ def _thru_path(path):
     return path in _THRU_PATHS or (path.startswith("/dsk/") and path.endswith("/input"))
 
 
-# ─── AUX (0.23.83, Cyril, 06/12 — « Il peut tout prendre ») ─────────────────────────────────────
+# ─── AUX (0.23.83, 06/12 — « Il peut tout prendre ») ─────────────────────────────────────
 # An Aux is an OUTPUT BUS whose source is chosen in operation: an input, the internal program of an
 # M/E (several M/Es only — the same as a re-entry, that M/E is then composed), a PROGRAM OUTPUT (its
 # image, DSKs included, as published) or black. Up to MAX_AUX, published as <host>_aux<n>; its NAME
@@ -2746,7 +2746,7 @@ state["links"] = []
 _tables_links_init()
 
 
-# ─── KEYER FOLLOWS THE BACKGROUND (0.23.78, 2026-11-28, Cyril's decisions) ──────────────────────
+# ─── KEYER FOLLOWS THE BACKGROUND (0.23.78, 2026-11-28, decisions) ──────────────────────
 # A keyer (any M/E) or a DSK (M/E 1) may carry a RULE: a list of sources (inputs, "me<k>", black).
 # The TRIGGER is the PGM background of the layer's M/E — the bus value, never what an output table
 # or a link table makes of it (tables recompose an output, the desk does not move). DSKs follow the
@@ -2765,7 +2765,7 @@ _tables_links_init()
 #     (switching it on, or a list that was empty) moves nothing: it acts at the next change.
 # No rule on (off, or an empty list): nothing of this runs — frame path and state of 0.23.77.
 #
-# TRIGGER AND MODE (0.23.81, Cyril's request of 29/11 — « des conditions d'allumage » per keyer). ONE
+# TRIGGER AND MODE (0.23.81, request of 29/11 — « des conditions d'allumage » per keyer). ONE
 # rule per layer = a trigger + a mode + the list. No AND / OR of several conditions.
 #   · trigger "own" (default, the rule of 0.23.78): the PGM background of the layer's own M/E;
 #   · trigger "me:<k>": the PGM background of ANOTHER M/E (DSK 1 on when M/E 2 is on CAM 3). An AUTO
@@ -3845,7 +3845,7 @@ class MetricsHandler(BaseHTTPRequestHandler):
 
 
 # ─── Sources NON SYNCHRONES (0.23.57) ───────────────────────
-# Retour de Cyril (30/10) : « il faut être alerté dessus pour savoir que ça existe et que ça se
+# Retour du 30/10 : « il faut être alerté dessus pour savoir que ça existe et que ça se
 # règle ». Une entrée SANS groupe suit le délai par défaut (⚙, `latency_mode`) ; si sa demande
 # mesurée (+ amont) le dépasse, elle passe avec son image précédente — c'est une source non
 # synchrone (HF, liaison, traitement extérieur) qu'il faudrait ranger dans un groupe de délai.
@@ -6878,7 +6878,7 @@ def _wipe_prefetch(w):
     threading.Thread(target=_wipe_prefetch_run, args=(geom,), daemon=True).start()
 
 
-# ─── DÉPART D'UNE TRANSITION RETARDÉ JUSQU'AU CHAMP PRÊT (0.23.58, décision de Cyril du 30/10) ──
+# ─── DÉPART D'UNE TRANSITION RETARDÉ JUSQU'AU CHAMP PRÊT (0.23.58, décision du 30/10) ──
 # Mesuré la nuit du 29 au 30/10 (banc 1278) : une forme de volet changée puis jouée dans les 0,2 s
 # (pupitre, macro « préréglage + AUTO ») gelait le PGM de 75 à 210 ms — le préchauffage n'avait pas
 # fini et la trame de départ calculait le champ elle-même. Règle retenue : le DÉPART attend que le

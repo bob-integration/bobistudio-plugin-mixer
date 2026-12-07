@@ -726,7 +726,7 @@ def setup_apply(body, params, ctx):
     hostname = ctx.get("hostname") or ""
     first = setup_pending(params)
     merged = dict(params)
-    # La TRANSITION n'est plus un réglage de création (retour de Cyril, 30/10 : « c'est de
+    # La TRANSITION n'est plus un réglage de création (retour du 30/10 : « c'est de
     # l'exploitation de dire si on veut un mix ou un wipe ») : elle se règle dans la rubrique
     # Transitions. Refus NOMMÉ plutôt qu'un champ ignoré en silence.
     if "preset_mode" in body:

@@ -7,7 +7,7 @@
 /* Rangées de bus : libellé (pastille du catalogue, .ctl-bus-lab--tag) + touches. Les touches
  * viennent du catalogue (.ctl-bus.ctl-bus--panel, ex-.nkk-btn privé, promu le 2026-10-25) : ne
  * reste ici que la mise en page. */
-/* Rangées de SOURCES (0.23.66, décision de Cyril du 31/10 : « un bouton doit avoir une taille fixe ») :
+/* Rangées de SOURCES (0.23.66, décision du 31/10 : « un bouton doit avoir une taille fixe ») :
  * touches à la taille du catalogue (--ctl-bus-panel-w), alignées à gauche, la place en trop reste
  * vide. Jamais de retour à la ligne ni de touche serrée : control.js compte ce qui tient
  * (ResizeObserver, busFit) et, s'il en manque, montre n−1 entrées + une touche SHIFT au bout de la
@@ -80,7 +80,7 @@
 .mx-k-presets input[type=text] { flex:1; min-width:10em; min-height:32px; }
 /* Zone de transition (0.23.17) : T-barre à gauche, au niveau de BGD A / BGD B et du bloc transition ;
    rangées des keyers AU-DESSUS, dans la même colonne que les bus → mêmes colonnes, mêmes touches. */
-/* T-barre (0.23.79, demande de Cyril du 28/11) : à la hauteur du seul BLOC TRANSITION, alignée en haut
+/* T-barre (0.23.79, demande du 28/11) : à la hauteur du seul BLOC TRANSITION, alignée en haut
  * sur lui — plus étirée sur BGD A / BGD B, les keyers et les DSK. `.mx-me` s'efface de la grille
  * (display:contents) : ses rangées de bus et son bloc transition deviennent des cases de la colonne 2,
  * et `order` met la T-barre (colonne 1) sur la LIGNE du bloc transition, avec ou sans rangées de keyers.
@@ -460,7 +460,7 @@
 /* Automatique selon la source (0.23.78) : puce AUTO sous la durée de la couche, sources du ⚙ serrées. */
 .mx-kf-chip { align-self:center; }
 
-/* ─── Onglet « Réglages » plein écran (0.23.80, variante A de Cyril, 29/11) ─────────────────────
+/* ─── Onglet « Réglages » plein écran (0.23.80, variante A, 29/11) ─────────────────────
  * Mise en page seule : à gauche une colonne FIXE de zones (touches du catalogue `ctl-push--nav`, à
  * taille fixe), à droite la page de la zone — les sections MÊMES du panneau latéral (sideSecsHtml),
  * dans une carte. Étroit (≤ 900 px, iPad portrait) : la colonne passe en haut, en bande qui défile
