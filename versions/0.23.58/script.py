@@ -1857,7 +1857,7 @@ class MetricsHandler(BaseHTTPRequestHandler):
 
 
 # ─── Sources NON SYNCHRONES (0.23.57) ───────────────────────
-# Retour de Cyril (30/10) : « il faut être alerté dessus pour savoir que ça existe et que ça se
+# Retour du 30/10 : « il faut être alerté dessus pour savoir que ça existe et que ça se
 # règle ». Une entrée SANS groupe suit le délai par défaut (⚙, `latency_mode`) ; si sa demande
 # mesurée (+ amont) le dépasse, elle passe avec son image précédente — c'est une source non
 # synchrone (HF, liaison, traitement extérieur) qu'il faudrait ranger dans un groupe de délai.
@@ -3912,7 +3912,7 @@ def _wipe_prefetch(w):
     threading.Thread(target=_wipe_prefetch_run, args=(geom,), daemon=True).start()
 
 
-# ─── DÉPART D'UNE TRANSITION RETARDÉ JUSQU'AU CHAMP PRÊT (0.23.58, décision de Cyril du 30/10) ──
+# ─── DÉPART D'UNE TRANSITION RETARDÉ JUSQU'AU CHAMP PRÊT (0.23.58, décision du 30/10) ──
 # Mesuré la nuit du 29 au 30/10 (banc 1278) : une forme de volet changée puis jouée dans les 0,2 s
 # (pupitre, macro « préréglage + AUTO ») gelait le PGM de 75 à 210 ms — le préchauffage n'avait pas
 # fini et la trame de départ calculait le champ elle-même. Règle retenue : le DÉPART attend que le
