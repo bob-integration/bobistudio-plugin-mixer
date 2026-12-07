@@ -1,7 +1,11 @@
 {
-  "version": "0.23.82",
-  "date": "2026-12-06",
+  "version": "0.23.84",
+  "date": "2026-12-07",
   "changes": {
+    "États et fonctions des couches qui existent (0.23.84)": [
+      "/state : me.<k>.keyer.<n>.auto et me.1.dsk.<n>.auto ne portent plus que les keyers et DSK qui existent (au lieu de 1..4 pour tous) ; une condition de macro sur une couche absente lit None. Le mur ne propose plus le keyer 3 d'un M/E à 2 keyers.",
+      "Manifeste : le paramètre me des actions porte scope: true — il dit OÙ l'action s'applique, jamais la valeur que choisit une rangée du workspace. PGM / PVW redeviennent des rangées de choix d'entrée, AUTO et CUT des boutons (cassés depuis 0.23.76)."
+    ],
     "Sorties programme par M/E, Aux, programme d'un M/E publié (0.23.83)": [
       "Modèle de sortie (Cyril, 06/12) : le PROGRAMME INTERNE d'un M/E existe toujours, sans réglage, source « M/E k » des autres M/E ; un M/E ajouté n'ajoute AUCUNE sortie. Les SORTIES PROGRAMME (l'image d'un M/E avec les couches choisies : PGM, Clean, une langue…) vont jusqu'à 4 PAR M/E (au lieu de 4 pour tout le mélangeur ; caps.max_outputs = 4 × M/E, caps.max_outputs_per_me = 4) ; « ＋ sortie programme » crée « PGM », « PGM B », « PGM 2 »… jamais « AUX n ».",
       "AUX : bus de sortie dont la source se choisit en exploitation — une entrée, le programme d'un M/E (composé pour lui, comme une ré-entrée), une sortie programme (DSK compris) ou du noir ; 8 au plus, flux <machine>_aux<n> (le nom n'est qu'un libellé), une coupe sur la même image, une copie d'image par Aux. Couleur de tally par Aux (aucune / rouge / vert, défaut aucune) ; POST /aux, GET /aux (listes vivantes) ; persisté (delays.aux) ; /state auxes, aux.<n>.source, tally.aux ; action de macro aux_source ; liens de bus : « aux<n> » suiveur et meneur (une sortie programme n'est jamais posée sur un bus de M/E).",

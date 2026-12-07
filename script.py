@@ -3904,14 +3904,15 @@ def _me_brief(k):
 
 
 def _kf_brief(k):
-    """`keyer.<n>.auto` (n = 1..MAX_KEYERS) and, on M/E 1, `dsk.<n>.auto` (n = 1..MAX_DSK): the
-    automatic from the PGM background is on (0.23.78) — always present, for macro conditions."""
+    """`keyer.<n>.auto` (n = 1..keyers of M/E k) and, on M/E 1, `dsk.<n>.auto` (n = 1..N_DSK): the
+    automatic from the PGM background is on (0.23.78). Only the layers that exist: a missing
+    key reads None in a macro condition, and the wall does not offer keyer 3 on a 2-keyer M/E."""
     nk = ME_N_KEYERS[k - 1] if k <= N_MES else 0
-    d = dict(keyer=dict((str(n + 1), dict(auto=bool(n < nk and (_kf_rule(k, n) or dict()).get("on"))))
-                        for n in range(MAX_KEYERS)))
+    d = dict(keyer=dict((str(n + 1), dict(auto=bool((_kf_rule(k, n) or dict()).get("on"))))
+                        for n in range(nk)))
     if k == 1:
-        d["dsk"] = dict((str(j + 1), dict(auto=bool(j < N_DSK and (_kf_rule(1, N_KEYERS + j) or dict()).get("on"))))
-                        for j in range(MAX_DSK))
+        d["dsk"] = dict((str(j + 1), dict(auto=bool((_kf_rule(1, N_KEYERS + j) or dict()).get("on"))))
+                        for j in range(N_DSK))
     return d
 
 

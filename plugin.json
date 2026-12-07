@@ -13,7 +13,7 @@
     "mode": "mixer",
     "desc_i18n": "settings.js.skh_desc_mixer"
   },
-  "version": "0.23.83",
+  "version": "0.23.84",
   "requires": {"core_min": "0.9.14"},
   "description": "Mélangeur N→PGM/CLEAN/PVW : N entrées (1-20), bus PGM (+ 1 à 4 keyers amont et 0 à 2 DSK aval, chacun dve/linear/luma/chroma/motif/page web), CLEAN, PVW, transitions (cut/dissolve/wipe). Piloté à chaud (page Traitements + pupitre ATEM). 1 à 4 M/E dans un même conteneur (`mes`), ré-entrée d'un M/E dans un autre, prise liée. Liens de bus (un bus en suit un autre au travers d'une table nommée) et tables de substitution par sortie. Keyer ou DSK allumé / éteint automatiquement selon la source du fond PGM (liste par couche). Mode tranche MXL opt-in (slice_mode).",
   "nav": {
@@ -2776,7 +2776,8 @@
           "min": 1,
           "max": 4,
           "options_endpoint": "/me/sources",
-          "options_path": "mes"
+          "options_path": "mes",
+          "scope": true
         }
       ],
       "help": "Transition à la durée de fondu du mélangeur (réglage dissolve_ms). L'ancien libellé « Take (cut) » mentait : sans durée, /take a toujours fondu."
@@ -2797,7 +2798,8 @@
           "min": 1,
           "max": 4,
           "options_endpoint": "/me/sources",
-          "options_path": "mes"
+          "options_path": "mes",
+          "scope": true
         }
       ]
     },
@@ -2815,7 +2817,8 @@
           "min": 1,
           "max": 4,
           "options_endpoint": "/me/sources",
-          "options_path": "mes"
+          "options_path": "mes",
+          "scope": true
         },
         {
           "key": "linked",
@@ -2845,7 +2848,8 @@
           "min": 1,
           "max": 4,
           "options_endpoint": "/me/sources",
-          "options_path": "mes"
+          "options_path": "mes",
+          "scope": true
         }
       ]
     },
@@ -2869,7 +2873,8 @@
           "min": 1,
           "max": 4,
           "options_endpoint": "/me/sources",
-          "options_path": "mes"
+          "options_path": "mes",
+          "scope": true
         }
       ]
     },
@@ -2895,7 +2900,8 @@
           "min": 1,
           "max": 4,
           "options_endpoint": "/me/sources",
-          "options_path": "mes"
+          "options_path": "mes",
+          "scope": true
         }
       ]
     },
@@ -2921,7 +2927,8 @@
           "min": 1,
           "max": 4,
           "options_endpoint": "/me/sources",
-          "options_path": "mes"
+          "options_path": "mes",
+          "scope": true
         }
       ]
     },
@@ -2971,7 +2978,8 @@
           "min": 1,
           "max": 4,
           "options_endpoint": "/me/sources",
-          "options_path": "mes"
+          "options_path": "mes",
+          "scope": true
         }
       ]
     },
@@ -3026,7 +3034,8 @@
           "min": 1,
           "max": 4,
           "options_endpoint": "/me/sources",
-          "options_path": "mes"
+          "options_path": "mes",
+          "scope": true
         }
       ]
     },
@@ -3068,7 +3077,8 @@
           "min": 1,
           "max": 4,
           "options_endpoint": "/me/sources",
-          "options_path": "mes"
+          "options_path": "mes",
+          "scope": true
         }
       ]
     },
@@ -3141,7 +3151,8 @@
           "min": 1,
           "max": 4,
           "options_endpoint": "/me/sources",
-          "options_path": "mes"
+          "options_path": "mes",
+          "scope": true
         }
       ]
     },
@@ -3199,7 +3210,8 @@
           "min": 1,
           "max": 4,
           "options_endpoint": "/me/sources",
-          "options_path": "mes"
+          "options_path": "mes",
+          "scope": true
         }
       ]
     },
@@ -3277,7 +3289,8 @@
           "min": 1,
           "max": 4,
           "options_endpoint": "/me/sources",
-          "options_path": "mes"
+          "options_path": "mes",
+          "scope": true
         }
       ]
     },
@@ -3325,7 +3338,8 @@
           "min": 1,
           "max": 4,
           "options_endpoint": "/me/sources",
-          "options_path": "mes"
+          "options_path": "mes",
+          "scope": true
         }
       ]
     },
@@ -3373,7 +3387,8 @@
           "min": 1,
           "max": 4,
           "options_endpoint": "/me/sources",
-          "options_path": "mes"
+          "options_path": "mes",
+          "scope": true
         }
       ]
     },
@@ -3421,7 +3436,8 @@
           "min": 1,
           "max": 4,
           "options_endpoint": "/me/sources",
-          "options_path": "mes"
+          "options_path": "mes",
+          "scope": true
         }
       ]
     },
@@ -3545,7 +3561,8 @@
           "min": 1,
           "max": 4,
           "options_endpoint": "/me/sources",
-          "options_path": "mes"
+          "options_path": "mes",
+          "scope": true
         }
       ]
     },
@@ -3593,7 +3610,8 @@
           "min": 1,
           "max": 4,
           "options_endpoint": "/me/sources",
-          "options_path": "mes"
+          "options_path": "mes",
+          "scope": true
         }
       ]
     },
@@ -3619,7 +3637,8 @@
           "min": 1,
           "max": 4,
           "options_endpoint": "/me/sources",
-          "options_path": "mes"
+          "options_path": "mes",
+          "scope": true
         }
       ]
     },
@@ -3637,7 +3656,8 @@
           "min": 1,
           "max": 4,
           "options_endpoint": "/me/sources",
-          "options_path": "mes"
+          "options_path": "mes",
+          "scope": true
         }
       ],
       "body": {
@@ -3711,7 +3731,8 @@
           "min": 1,
           "max": 4,
           "options_endpoint": "/me/sources",
-          "options_path": "mes"
+          "options_path": "mes",
+          "scope": true
         }
       ]
     },
@@ -3759,7 +3780,8 @@
           "min": 1,
           "max": 4,
           "options_endpoint": "/me/sources",
-          "options_path": "mes"
+          "options_path": "mes",
+          "scope": true
         }
       ]
     },
@@ -3782,7 +3804,8 @@
           "min": 1,
           "max": 4,
           "options_endpoint": "/me/sources",
-          "options_path": "mes"
+          "options_path": "mes",
+          "scope": true
         }
       ]
     },
@@ -3844,7 +3867,8 @@
           "min": 1,
           "max": 4,
           "options_endpoint": "/me/sources",
-          "options_path": "mes"
+          "options_path": "mes",
+          "scope": true
         }
       ]
     },
@@ -4408,7 +4432,8 @@
           "min": 1,
           "max": 4,
           "options_endpoint": "/me/sources",
-          "options_path": "mes"
+          "options_path": "mes",
+          "scope": true
         }
       ]
     },
@@ -4442,7 +4467,8 @@
           "min": 1,
           "max": 4,
           "options_endpoint": "/me/sources",
-          "options_path": "mes"
+          "options_path": "mes",
+          "scope": true
         }
       ]
     },
@@ -4500,7 +4526,8 @@
           "min": 1,
           "max": 4,
           "options_endpoint": "/me/sources",
-          "options_path": "mes"
+          "options_path": "mes",
+          "scope": true
         }
       ]
     },
@@ -4614,7 +4641,8 @@
           "min": 1,
           "max": 4,
           "options_endpoint": "/me/sources",
-          "options_path": "mes"
+          "options_path": "mes",
+          "scope": true
         }
       ]
     },
@@ -4656,7 +4684,8 @@
           "min": 1,
           "max": 4,
           "options_endpoint": "/me/sources",
-          "options_path": "mes"
+          "options_path": "mes",
+          "scope": true
         }
       ]
     },
@@ -4706,7 +4735,8 @@
           "min": 1,
           "max": 4,
           "options_endpoint": "/me/sources",
-          "options_path": "mes"
+          "options_path": "mes",
+          "scope": true
         }
       ]
     },
@@ -4756,7 +4786,8 @@
           "min": 1,
           "max": 4,
           "options_endpoint": "/me/sources",
-          "options_path": "mes"
+          "options_path": "mes",
+          "scope": true
         }
       ]
     },
@@ -4804,7 +4835,8 @@
           "min": 1,
           "max": 4,
           "options_endpoint": "/me/sources",
-          "options_path": "mes"
+          "options_path": "mes",
+          "scope": true
         }
       ]
     },
@@ -4906,7 +4938,8 @@
           "min": 1,
           "max": 4,
           "options_endpoint": "/me/sources",
-          "options_path": "mes"
+          "options_path": "mes",
+          "scope": true
         }
       ]
     },
